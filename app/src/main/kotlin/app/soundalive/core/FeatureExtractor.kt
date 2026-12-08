@@ -33,6 +33,20 @@ data class FrameFeatures(
     val bassForeground: Float = bass,
     val pan: Float = 0f,
     val width: Float = 0f,
+    /** 대역별 절대 크기(dBFS, 감도 포함). 대역 분담 방식이 다이내믹 레인지를 그대로 옮기는 데 쓴다. */
+    val bassDb: Float = -180f,
+    val lowMidDb: Float = -180f,
+    val midDb: Float = -180f,
+    val highDb: Float = -180f,
+    /** 대역별 순간 충격(그 대역이 직전 60ms 최댓값보다 솟은 정도, 0..1) */
+    val bassOnset: Float = 0f,
+    val lowMidOnset: Float = 0f,
+    val midOnset: Float = 0f,
+    val highOnset: Float = 0f,
+    /** 대역별 배경 대비 솟은 정도(효과음 위주 거르기용, 0..1). 저음은 [bassForeground]. */
+    val lowMidForeground: Float = 0f,
+    val midForeground: Float = 0f,
+    val highForeground: Float = 0f,
 )
 
 /**
@@ -70,6 +84,9 @@ class FeatureExtractor(
     /** 충격 검출용: 직전 구간들의 크기(dB). 처음에는 무음에서 시작했다고 본다. */
     private val recentDb = FloatArray(RECENT_FRAMES) { floorDb }
     private val recentBassDb = FloatArray(RECENT_FRAMES) { floorDb }
+    private val recentLmDb = FloatArray(RECENT_FRAMES) { floorDb }
+    private val recentMidDb = FloatArray(RECENT_FRAMES) { floorDb }
+    private val recentHighDb = FloatArray(RECENT_FRAMES) { floorDb }
     private var recentPos = 0
 
     /**
@@ -78,6 +95,9 @@ class FeatureExtractor(
      */
     private var bgPow = 0.0
     private var bgBassPow = 0.0
+    private var bgLmPow = 0.0
+    private var bgMidPow = 0.0
+    private var bgHighPow = 0.0
 
     /** dB 보정(감도). 양수면 작은 소리도 크게 본다. */
     var gainDb: Float = 0f
@@ -139,8 +159,9 @@ class FeatureExtractor(
     fun reset() {
         listOf(bassLp1, bassLp2, lmHp, lmLp, midHp, midLp, highHp).forEach { it.reset() }
         clearAccum()
-        recentDb.fill(floorDb); recentBassDb.fill(floorDb); recentPos = 0
-        bgPow = 0.0; bgBassPow = 0.0
+        listOf(recentDb, recentBassDb, recentLmDb, recentMidDb, recentHighDb).forEach { it.fill(floorDb) }
+        recentPos = 0
+        bgPow = 0.0; bgBassPow = 0.0; bgLmPow = 0.0; bgMidPow = 0.0; bgHighPow = 0.0
     }
 
     private fun clearAccum() {
@@ -160,9 +181,12 @@ class FeatureExtractor(
 
         val loudness = normDb(db)
         val bass = normDb(bassDb)
-        val lowMid = normDb(toDb(lmRms) + gainDb)
-        val mid = normDb(toDb(midRms) + gainDb)
-        val high = normDb(toDb(highRms) + gainDb)
+        val lmDb = toDb(lmRms) + gainDb
+        val midDb = toDb(midRms) + gainDb
+        val highDb = toDb(highRms) + gainDb
+        val lowMid = normDb(lmDb)
+        val mid = normDb(midDb)
+        val high = normDb(highDb)
         val brightness = if (rms > 1e-9) (highRms / rms).toFloat().coerceIn(0f, 1f) else 0f
 
         // 음높이: 네 대역 에너지의 무게중심(대역 위치 0, 1/3, 2/3, 1).
@@ -175,9 +199,16 @@ class FeatureExtractor(
 
         // 순간 충격: 직전 약 60ms 최댓값보다 얼마나 솟았나. 4dB 이하는 0, 22dB 이상이면 1.
         // 전 대역과 저음 대역을 따로 보고 큰 쪽을 쓴다(음악 위의 타격·폭발은 저음 대역에서 먼저 솟는다).
-        val transient = max(rise(db, recentDb), rise(bassDb, recentBassDb))
+        val bassOnset = rise(bassDb, recentBassDb)
+        val lmOnset = rise(lmDb, recentLmDb)
+        val midOnset = rise(midDb, recentMidDb)
+        val highOnset = rise(highDb, recentHighDb)
+        val transient = max(rise(db, recentDb), bassOnset)
         recentDb[recentPos] = max(db, floorDb)
         recentBassDb[recentPos] = max(bassDb, floorDb)
+        recentLmDb[recentPos] = max(lmDb, floorDb)
+        recentMidDb[recentPos] = max(midDb, floorDb)
+        recentHighDb[recentPos] = max(highDb, floorDb)
         recentPos = (recentPos + 1) % RECENT_FRAMES
 
         // 배경 대비 솟은 정도. 계속 깔리는 소리(배경음악, 엔진음)는 배경이 따라잡아 0에 가까워진다.
@@ -185,8 +216,14 @@ class FeatureExtractor(
         val bassPow = bassRms * bassRms
         val foreground = excess(db, bgPow)
         val bassForeground = excess(bassDb, bgBassPow)
+        val lmFg = excess(lmDb, bgLmPow)
+        val midFg = excess(midDb, bgMidPow)
+        val highFg = excess(highDb, bgHighPow)
         bgPow = follow(bgPow, pow)
         bgBassPow = follow(bgBassPow, bassPow)
+        bgLmPow = follow(bgLmPow, lmRms * lmRms)
+        bgMidPow = follow(bgMidPow, midRms * midRms)
+        bgHighPow = follow(bgHighPow, highRms * highRms)
 
         // 방향: 좌우 크기 비로 위치. 퍼짐은 "양쪽 다 소리가 나는데 서로 닮지 않은 정도"
         // (1 - 상관계수) × (작은 쪽 / 큰 쪽). 한쪽에서만 나는 소리는 퍼짐 0, 좌우가 같은 소리도 0.
@@ -202,6 +239,9 @@ class FeatureExtractor(
             loudness = loudness, bass = bass, transient = transient, brightness = brightness, peak = peak,
             lowMid = lowMid, mid = mid, high = high, pitch = pitch,
             foreground = foreground, bassForeground = bassForeground, pan = pan, width = width,
+            bassDb = bassDb, lowMidDb = lmDb, midDb = midDb, highDb = highDb,
+            bassOnset = bassOnset, lowMidOnset = lmOnset, midOnset = midOnset, highOnset = highOnset,
+            lowMidForeground = lmFg, midForeground = midFg, highForeground = highFg,
         )
         clearAccum()
         return f

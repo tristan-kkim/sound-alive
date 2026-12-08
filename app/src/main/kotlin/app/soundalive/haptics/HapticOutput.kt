@@ -43,6 +43,7 @@ class HapticOutput(context: Context, private val report: VibratorReport) {
             is VibrationCommand.Pulse -> VibrationEffect.createOneShot(cmd.durationMs.coerceIn(1, 200), VibrationEffect.DEFAULT_AMPLITUDE)
             is VibrationCommand.Envelope -> envelope(cmd)
             is VibrationCommand.Frequency -> frequency(cmd)
+            is VibrationCommand.Primitive -> primitive(cmd)
             VibrationCommand.Stop -> {
                 stop()
                 null
@@ -77,6 +78,38 @@ class HapticOutput(context: Context, private val report: VibratorReport) {
             true
         }.onFailure { Log.w(TAG, "split vibration failed", it) }.getOrDefault(false)
     }
+
+    /**
+     * primitive를 Composition으로. 기기가 그 primitive를 지원하지 않으면 비슷한 것으로, 그것도 없으면
+     * 같은 세기의 짧은 진동으로 낸다. scale은 이미 세기 상한 안이다.
+     */
+    private fun primitive(cmd: VibrationCommand.Primitive): VibrationEffect? {
+        val scale = cmd.scale.coerceIn(0f, 1f)
+        if (scale <= 0f) return null
+        if (Build.VERSION.SDK_INT >= 31) {
+            val order = when (cmd.kind) {
+                app.soundalive.core.PrimitiveKind.THUD -> listOf("THUD", "LOW_TICK", "CLICK")
+                app.soundalive.core.PrimitiveKind.CLICK -> listOf("CLICK", "TICK")
+                app.soundalive.core.PrimitiveKind.TICK -> listOf("TICK", "CLICK")
+                app.soundalive.core.PrimitiveKind.LOW_TICK -> listOf("LOW_TICK", "TICK", "CLICK")
+            }
+            val name = order.firstOrNull { report.primitives?.get(it) == true }
+            val id = name?.let { primitiveId(it) }
+            if (id != null) {
+                lastPrimitive = name
+                return runCatching { VibrationEffect.startComposition().addPrimitive(id, scale).compose() }.getOrNull()
+            }
+        }
+        lastPrimitive = "pulse"
+        val ms = (cmd.kind.defaultDurationMs).coerceIn(8, 40)
+        val amp = app.soundalive.core.VibrationPlanner.toAmp(scale)
+        return if (amp > 0) VibrationEffect.createOneShot(ms, amp) else null
+    }
+
+    /** 화면 표시용: 마지막으로 낸 primitive 이름(대체된 것 포함) */
+    @Volatile
+    var lastPrimitive: String? = null
+        private set
 
     /** pitch(0..1) → 기기의 쓸 만한 주파수 범위 안의 Hz. 범위 밖 주파수는 재생되지 않으므로 반드시 안으로 자른다. */
     private fun pitchToHz(pitch: Float): Float? {
@@ -170,6 +203,19 @@ class HapticOutput(context: Context, private val report: VibratorReport) {
 
     companion object {
         private const val TAG = "SoundAliveHaptics"
+
+        @androidx.annotation.RequiresApi(31)
+        fun primitiveId(name: String): Int? = when (name) {
+            "CLICK" -> VibrationEffect.Composition.PRIMITIVE_CLICK
+            "TICK" -> VibrationEffect.Composition.PRIMITIVE_TICK
+            "THUD" -> VibrationEffect.Composition.PRIMITIVE_THUD
+            "LOW_TICK" -> VibrationEffect.Composition.PRIMITIVE_LOW_TICK
+            "QUICK_RISE" -> VibrationEffect.Composition.PRIMITIVE_QUICK_RISE
+            "SLOW_RISE" -> VibrationEffect.Composition.PRIMITIVE_SLOW_RISE
+            "QUICK_FALL" -> VibrationEffect.Composition.PRIMITIVE_QUICK_FALL
+            "SPIN" -> VibrationEffect.Composition.PRIMITIVE_SPIN
+            else -> null
+        }
 
         /**
          * 진동 용도는 여기 한 곳에서만 정한다. 게임·음악에 맞춘 진동이므로 MEDIA를 쓴다.

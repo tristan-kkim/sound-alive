@@ -18,6 +18,9 @@ enum class HapticMode {
      * 타격은 ENVELOPE와 같다.
      */
     FREQUENCY,
+
+    /** 대역 분담(세기 제어 모터 + primitive): 저음은 세기 파형, 충격과 중·고음은 primitive. [BandPlanner] */
+    BANDS,
 }
 
 data class EnvelopePoint(val intensity: Float, val sharpness: Float, val durationMs: Long)
@@ -43,6 +46,9 @@ sealed class VibrationCommand {
 
     /** WaveformEnvelopeBuilder로 낸다. 마지막 점은 다음 명령을 기다리는 유지 구간이다. */
     data class Frequency(val points: List<FrequencyPoint>) : VibrationCommand()
+
+    /** Composition primitive 하나. scale은 0..세기 상한. [band]: 0 저음, 1 중음, 2 고음 */
+    data class Primitive(val kind: PrimitiveKind, val scale: Float, val band: Int) : VibrationCommand()
 
     data object Stop : VibrationCommand()
 }

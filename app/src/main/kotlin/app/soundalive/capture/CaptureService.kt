@@ -35,6 +35,7 @@ import app.soundalive.core.HapticPipeline
 import app.soundalive.core.VibrationCommand
 import app.soundalive.haptics.DisplayInfo
 import app.soundalive.haptics.HapticOutput
+import app.soundalive.haptics.HapticTrace
 import app.soundalive.haptics.VibratorReport
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -62,6 +63,19 @@ data class CaptureUiState(
     val pan: Float = 0f,
     val width: Float = 0f,
     val foreground: Float = 0f,
+    /** EQ 미터: 대역별 크기(0..1, -60~-6dBFS) */
+    val bandBass: Float = 0f,
+    val bandLowMid: Float = 0f,
+    val bandMid: Float = 0f,
+    val bandHigh: Float = 0f,
+    /** 지금 나가는 진동: 종류(세기 파형, THUD, CLICK, TICK, 기기 엔진 …)와 세기 */
+    val outputKind: String = "",
+    val outputLevel: Float = 0f,
+    /** 최근 primitive 기록(최대 12개, 새 것이 앞) */
+    val recentHits: List<String> = emptyList(),
+    /** 기기 햅틱 엔진 방식이 켜졌는지, 못 켰으면 이유 */
+    val engineActive: Boolean = false,
+    val engineNote: String? = null,
     val error: String? = null,
     val stoppedReason: String? = null,
 )
@@ -88,14 +102,17 @@ class CaptureService : Service() {
     @Volatile private var otherPlaying = false
     @Volatile private var usages: List<String> = emptyList()
     @Volatile private var cmdTotal = 0L
+    @Volatile private var engineOn = false
     private var watchTicks = 0
     private val watchdog = object : Runnable {
         override fun run() {
             if (!running) return
             val audio = getSystemService(AudioManager::class.java)
             val configs = runCatching { audio.activePlaybackConfigurations }.getOrDefault(emptyList())
-            usages = configs.map { usageName(it.audioAttributes.usage) }.distinct()
-            otherPlaying = configs.isNotEmpty()
+            // 기기 햅틱 엔진 방식이 다시 내보내는 이 앱의 소리는 "다른 앱 소리"로 세지 않는다.
+            val others = if (engineOn) configs.filterNot { DeviceHapticEngine.isOwnTrack(it.audioAttributes) } else configs
+            usages = others.map { usageName(it.audioAttributes.usage) }.distinct()
+            otherPlaying = others.isNotEmpty()
             val now = SystemClock.elapsedRealtime()
             val cur = CaptureState.mutable.value
             val status = synchronized(health) { health.status(now, otherPlaying) }
@@ -262,6 +279,7 @@ class CaptureService : Service() {
             settings = settings.hapticSettings(),
             chunkFrames = (settings.chunkMs / 10).coerceIn(1, 10),
             minControlPointMs = report.envelopeMinControlPointMs ?: 10,
+            primitiveDurationsMs = AppSettings.primitiveDurations(report),
         ).apply { gainDb = settings.gainDb; effectsThresholdDb = settings.effectsThresholdDb }
         var pipeline = newPipeline()
         // 10ms 분량(스테레오 16비트)씩 읽는다.
@@ -276,6 +294,27 @@ class CaptureService : Service() {
         var cmdRate = 0f
         var lastFeatures: app.soundalive.core.FrameFeatures? = null
         var lastAmp = 0f
+        var lastKind = ""
+        var lastKindAt = 0L
+        var lastLevel = 0f
+        val hits = ArrayDeque<String>()
+        var engine: DeviceHapticEngine? = null
+        var engineNote: String? = null
+        fun updateEngine() {
+            val want = settings.mode == app.soundalive.ModeChoice.DEVICE_ENGINE && settings.enabled
+            if (want && engine == null) {
+                engine = runCatching { DeviceHapticEngine.create(this, sr, settings.engineVolume) }
+                    .onFailure { engineNote = "기기 햅틱 엔진을 켜지 못해 대역 분담으로 냅니다: ${it.message}"; Log.w(TAG, "engine failed", it) }
+                    .getOrNull()
+                if (engine != null) { engineNote = null; output.stop() }
+            } else if (!want && engine != null) {
+                engine?.release(); engine = null
+            }
+            engine?.setVolume(settings.engineVolume)
+            engineOn = engine != null
+        }
+        HapticTrace.clear()
+        updateEngine()
 
         try {
             record.startRecording()
@@ -302,18 +341,32 @@ class CaptureService : Service() {
                         pipeline.effectsThresholdDb = now.effectsThresholdDb
                     }
                     if (!now.enabled) output.stop()
+                    updateEngine()
                 }
+                // 기기 햅틱 엔진: 받은 소리를 그대로(작게) 다시 내보내 기기가 진동을 만들게 한다. 우리 진동은 내지 않는다.
+                engine?.write(stereo, n)
                 val frames = n / 2
                 for (i in 0 until frames * 2) stereoF[i] = stereo[i] / 32768f
                 pipeline.processStereo(stereoF, 0, frames) { step ->
                     lastFeatures = step.features
                     lastAmp = step.frame.amplitude
                     synchronized(health) { health.onFrame(nowMs, step.features.peak) }
-                    step.command?.let {
-                        output.execute(it)
+                    val c = step.command
+                    if (engine == null && c != null) {
+                        output.execute(c)
                         cmdCount++
                         cmdTotal++
+                        when (c) {
+                            is VibrationCommand.Primitive -> {
+                                lastKind = output.lastPrimitive ?: c.kind.label; lastLevel = c.scale; lastKindAt = nowMs
+                                hits.addFirst("%s %.0f%%".format(lastKind, c.scale * 100)); while (hits.size > 12) hits.removeLast()
+                            }
+                            is VibrationCommand.Waveform -> if (nowMs - lastKindAt > 80) { lastKind = "세기 파형"; lastLevel = c.amplitudes.max() / 255f; lastKindAt = nowMs }
+                            VibrationCommand.Stop -> { lastKind = "멈춤"; lastLevel = 0f; lastKindAt = nowMs }
+                            else -> { lastKind = c.javaClass.simpleName; lastKindAt = nowMs }
+                        }
                     }
+                    HapticTrace.frame(nowMs, step.features, step.frame.amplitude, if (engine != null) "engine" else HapticTrace.describe(c))
                 }
                 procNs += System.nanoTime() - t0
                 procCount++
@@ -335,13 +388,22 @@ class CaptureService : Service() {
                         pan = f?.pan ?: 0f,
                         width = f?.width ?: 0f,
                         foreground = f?.foreground ?: 0f,
+                        bandBass = f?.bass ?: 0f,
+                        bandLowMid = f?.lowMid ?: 0f,
+                        bandMid = f?.mid ?: 0f,
+                        bandHigh = f?.high ?: 0f,
+                        outputKind = if (engine != null) "기기 햅틱 엔진" else if (ms - lastKindAt < 300) lastKind else "",
+                        outputLevel = if (engine != null) 0f else if (lastKind == "세기 파형") lastAmp else lastLevel,
+                        recentHits = hits.toList(),
+                        engineActive = engine != null,
+                        engineNote = engineNote,
                         amplitude = lastAmp,
                         sampleRate = sr,
                         bufferMs = record.bufferSizeInFrames * 1000f / sr,
                         processMs = if (procCount > 0) procNs / 1e6f / procCount else 0f,
                         commandsPerSec = cmdRate,
                         activeUsages = usages,
-                        mode = mode.name,
+                        mode = if (engine != null) "DEVICE_ENGINE" else mode.name,
                     )
                     procNs = 0; procCount = 0
                 }
@@ -353,6 +415,8 @@ class CaptureService : Service() {
             }
         } finally {
             output.stop()
+            engine?.release()
+            engineOn = false
             runCatching { record.stop() }
             record.release()
             this.record = null

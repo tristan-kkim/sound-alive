@@ -55,7 +55,10 @@ class TestSoundPlayer(private val context: Context) {
         thread = null
     }
 
-    private fun run(sound: TestSound, muteAudio: Boolean, engine: Engine, blockCapture: Boolean) {
+    private fun run(sound: TestSound, muteAudio: Boolean, requested: Engine, blockCapture: Boolean) {
+        // 방식에서 "기기 햅틱 엔진"을 고르면 시험 소리도 HapticGenerator로 낸다.
+        val engine = if (AppSettings.current.mode == app.soundalive.ModeChoice.DEVICE_ENGINE) Engine.HAPTIC_GENERATOR else requested
+        app.soundalive.haptics.HapticTrace.clear()
         val sr = SAMPLE_RATE
         val stereo = sound.synthesizeStereo(sr)
         val frameCount = stereo.size / 2
@@ -69,6 +72,7 @@ class TestSoundPlayer(private val context: Context) {
             settings = settings.hapticSettings(),
             chunkFrames = (settings.chunkMs / 10).coerceIn(1, 10),
             minControlPointMs = report.envelopeMinControlPointMs ?: 10,
+            primitiveDurationsMs = AppSettings.primitiveDurations(report),
         ).apply { gainDb = settings.gainDb; effectsThresholdDb = settings.effectsThresholdDb }
         val steps = pipeline.processStereoAll(stereo + FloatArray(sr))
         val frameSize = pipeline.extractor.frameSize
@@ -130,6 +134,10 @@ class TestSoundPlayer(private val context: Context) {
                     val s = steps[next++]
                     amp = s.frame.amplitude
                     if (useOurs) s.command?.let { output.execute(it) }
+                    app.soundalive.haptics.HapticTrace.frame(
+                        s.index * 10, s.features, s.frame.amplitude,
+                        if (useOurs) app.soundalive.haptics.HapticTrace.describe(s.command) else "engine",
+                    )
                 }
                 // 화면 갱신은 약 30ms마다(2ms마다 하면 화면이 따라오지 못한다)
                 val nowMs = android.os.SystemClock.elapsedRealtime()

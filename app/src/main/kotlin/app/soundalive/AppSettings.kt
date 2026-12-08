@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 /** 진동 방식 선택. AUTO는 기기가 지원하는 것 중 가장 풍부한 방식을 고른다. */
 enum class ModeChoice(val label: String) {
     AUTO("자동"),
+    BANDS("대역 분담"),
+    DEVICE_ENGINE("기기 햅틱 엔진"),
     AMPLITUDE("세기 제어"),
     ON_OFF("켜기/끄기"),
     ENVELOPE("엔벨로프(Android 16+)"),
@@ -43,6 +45,8 @@ data class UserSettings(
     val swapMotors: Boolean = false,
     /** 다른 앱 위에 떠 있는 켜기/끄기 버튼 */
     val overlay: Boolean = false,
+    /** 기기 햅틱 엔진 방식에서 다시 내보내는 소리 크기(0..0.5). 작을수록 이중으로 들리는 소리가 작다. */
+    val engineVolume: Float = 0.1f,
 ) {
     fun hapticSettings() = HapticSettings(
         intensity = if (enabled) intensity else 0f,
@@ -83,6 +87,7 @@ object AppSettings {
             splitMotors = p.getBoolean("splitMotors", true),
             swapMotors = p.getBoolean("swapMotors", false),
             overlay = p.getBoolean("overlay", false),
+            engineVolume = p.getFloat("engineVolume", 0.1f).coerceIn(0f, 0.5f),
         )
     }
 
@@ -104,11 +109,14 @@ object AppSettings {
             ?.putBoolean("splitMotors", s.splitMotors)
             ?.putBoolean("swapMotors", s.swapMotors)
             ?.putBoolean("overlay", s.overlay)
+            ?.putFloat("engineVolume", s.engineVolume)
             ?.apply()
     }
 
     fun resolveMode(caps: app.soundalive.haptics.VibratorReport): HapticMode = when (current.mode) {
         ModeChoice.AMPLITUDE -> HapticMode.AMPLITUDE
+        // 기기 햅틱 엔진을 쓸 수 없을 때 진동은 대역 분담으로 낸다
+        ModeChoice.BANDS, ModeChoice.DEVICE_ENGINE -> if (caps.hasAmplitudeControl) HapticMode.BANDS else HapticMode.ON_OFF
         ModeChoice.ON_OFF -> HapticMode.ON_OFF
         ModeChoice.ENVELOPE -> if (caps.envelopeSupported) HapticMode.ENVELOPE else HapticMode.AMPLITUDE
         ModeChoice.FREQUENCY -> when {
@@ -118,8 +126,19 @@ object AppSettings {
         }
         ModeChoice.AUTO -> when {
             caps.envelopeSupported -> HapticMode.ENVELOPE
-            caps.hasAmplitudeControl -> HapticMode.AMPLITUDE
+            caps.hasAmplitudeControl -> HapticMode.BANDS
             else -> HapticMode.ON_OFF
         }
     }
+
+    /** 게임용: 효과음 위주, 대역 분담 */
+    fun applyGamePreset() = update { it.copy(mode = ModeChoice.BANDS, effectsOnly = true, effectsThresholdDb = 5f, enabled = true) }
+
+    /** 음악용: 계속 깔리는 소리에도 반응, 대역 분담 */
+    fun applyMusicPreset() = update { it.copy(mode = ModeChoice.BANDS, effectsOnly = false, enabled = true) }
+
+    fun primitiveDurations(caps: app.soundalive.haptics.VibratorReport): Map<app.soundalive.core.PrimitiveKind, Long> =
+        app.soundalive.core.PrimitiveKind.entries.associateWith { k ->
+            caps.primitiveDurationsMs[k.label]?.toLong()?.takeIf { it > 0 } ?: k.defaultDurationMs
+        }
 }

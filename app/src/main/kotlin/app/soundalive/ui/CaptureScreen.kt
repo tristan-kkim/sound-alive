@@ -34,6 +34,8 @@ fun CaptureScreen(wide: Boolean, onStart: () -> Unit, onStop: () -> Unit) {
                 st.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (!st.running) st.stoppedReason?.let { Note("멈춘 이유: $it") }
             }
+            QuickModeSection(report, st)
+            EqSection(st)
             Section("상태") {
                 val (label, detail) = statusText(st.running, st.status, st.activeUsages)
                 Text(label, style = MaterialTheme.typography.titleMedium,

@@ -96,6 +96,7 @@ fun ConversionSettings(report: VibratorReport) {
                 val enabled = when (m) {
                     ModeChoice.ENVELOPE -> report.envelopeSupported
                     ModeChoice.FREQUENCY -> report.envelopeSupported && report.frequency != null
+                    ModeChoice.DEVICE_ENGINE -> app.soundalive.capture.DeviceHapticEngine.isAvailable()
                     ModeChoice.AMPLITUDE -> report.hasAmplitudeControl
                     else -> true
                 }

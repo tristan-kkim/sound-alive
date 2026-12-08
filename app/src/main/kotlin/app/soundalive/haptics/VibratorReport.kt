@@ -39,6 +39,8 @@ data class VibratorReport(
     val probeErrors: List<String> = emptyList(),
     /** 모터가 여럿일 때 모터별 세기 제어·공진 주파수 */
     val motorDetails: List<String> = emptyList(),
+    /** 기기가 알려 준 primitive 길이(ms, API 31+). 대역 분담 방식이 primitive끼리·파형과 겹치지 않게 쓴다. */
+    val primitiveDurationsMs: Map<String, Int> = emptyMap(),
 ) {
     data class FrequencyInfo(
         val minHz: Float,
@@ -73,6 +75,7 @@ data class VibratorReport(
             appendLine("주파수 제어: ${if (sdkInt >= 36) "없음(getFrequencyProfile()이 null)" else "API 36 미만이라 확인 불가"}")
         }
         appendLine("기본 효과(primitive): ${primitives?.entries?.joinToString { "${it.key}=${if (it.value) "O" else "X"}" } ?: "API 30 미만"}")
+        if (primitiveDurationsMs.isNotEmpty()) appendLine("primitive 길이: ${primitiveDurationsMs.entries.joinToString { "${it.key} ${it.value}ms" }}")
         appendLine("미리 정의된 효과: ${effects?.entries?.joinToString { "${it.key}=${it.value}" } ?: "-"}")
         appendLine("HapticGenerator: ${hapticGeneratorAvailable?.toString() ?: "API 31 미만"}")
         appendLine("터치 진동 설정: ${touchFeedbackEnabled?.toString() ?: "알 수 없음"}")
@@ -178,6 +181,13 @@ data class VibratorReport(
                 }.toMap()
             }.onFailure { errors += "effects: ${it.message}" }.getOrNull() else null
 
+            val durations: Map<String, Int> = if (Build.VERSION.SDK_INT >= 31) runCatching {
+                val names = listOf("THUD", "CLICK", "TICK", "LOW_TICK")
+                val ids = names.map { HapticOutput.primitiveId(it)!! }.toIntArray()
+                val d = v.getPrimitiveDurations(*ids)
+                names.indices.filter { d[it] > 0 }.associate { names[it] to d[it] }
+            }.getOrDefault(emptyMap()) else emptyMap()
+
             val touch = runCatching {
                 @Suppress("DEPRECATION")
                 Settings.System.getInt(context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED) != 0
@@ -205,6 +215,7 @@ data class VibratorReport(
                 hapticGeneratorAvailable = if (Build.VERSION.SDK_INT >= 31) HapticGenerator.isAvailable() else null,
                 touchFeedbackEnabled = touch,
                 probeErrors = errors,
+                primitiveDurationsMs = durations,
                 motorDetails = details,
             )
         }
