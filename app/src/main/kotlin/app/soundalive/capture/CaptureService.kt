@@ -197,6 +197,8 @@ class CaptureService : Service() {
      * 스테레오보다 많은 채널(5.1, 7.1)을 받을 수 있는지 열어만 보고 닫는다. 문서에 캡처 채널 수가 적혀 있지 않아 기기에서 확인한다.
      * 실제 캡처는 언제나 스테레오로 한다(채널 순서가 보장되지 않는 다채널을 섣불리 쓰지 않는다).
      */
+    // RECORD_AUDIO는 startCapture()에서 확인한 뒤에만 여기 온다. 실패는 runCatching으로 결과 문장에 담는다.
+    @android.annotation.SuppressLint("MissingPermission")
     private fun probeChannels(mp: MediaProjection): String = listOf(6, 8).joinToString(", ") { ch ->
         val r = runCatching {
             AudioRecord.Builder()

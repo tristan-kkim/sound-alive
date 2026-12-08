@@ -46,11 +46,16 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
                 KeyValue("Android", "${report.androidRelease} (API ${report.sdkInt})")
                 KeyValue("화면", screen)
                 Note("폴더블은 접고 펼칠 때 화면 폭이 바뀌어 이 값과 화면 배치가 달라집니다. 진동 값은 같아야 합니다.")
+                var displays by remember { mutableStateOf(app.soundalive.haptics.DisplayInfo.describe(context)) }
+                displays.forEach { Note(it) }
+                OutlinedButton(onClick = { displays = app.soundalive.haptics.DisplayInfo.describe(context) }) { Text("화면 상태 다시 읽기") }
+                Note("이 앱은 화면을 켜 두는 설정(화면 켜짐 유지, wake lock)을 쓰지 않습니다. 캡처 중에는 10초마다 화면 상태를 logcat(SoundAliveCapture)에 남깁니다.")
             }
             Section("진동 모터가 알려 주는 값") {
                 KeyValue("진동 모터", if (report.hasVibrator) "있음" else "없음")
                 KeyValue("세기 제어", if (report.hasAmplitudeControl) "됨" else "안 됨(켜기/끄기만)")
-                KeyValue("모터 ID", report.vibratorIds?.joinToString() ?: "API 31 미만")
+                KeyValue("모터 수", report.vibratorIds?.let { "${it.size}개 (ID ${it.joinToString()})" } ?: "API 31 미만이라 확인 불가")
+                report.motorDetails.forEach { Note("  $it") }
                 KeyValue("공진 주파수", report.resonantFrequencyHz?.let { if (it.isNaN()) "알 수 없음" else "%.1f Hz".format(it) } ?: "API 34 미만")
                 KeyValue("Q 값", report.qFactor?.let { if (it.isNaN()) "알 수 없음" else "%.2f".format(it) } ?: "API 34 미만")
                 KeyValue("엔벨로프", when {
@@ -165,6 +170,17 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
                         }
                     }
                 } else Note("API 30 미만")
+            }
+            val ids = report.vibratorIds
+            if (Build.VERSION.SDK_INT >= 33 && ids != null && ids.size >= 2) {
+                Section("모터별 시험") {
+                    Note("모터가 ${ids.size}개입니다. 하나씩 울려서 어느 쪽 모터인지 확인하고, 반대면 변환 설정의 '모터 좌우 바꾸기'를 켭니다.")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ids.forEach { id ->
+                            OutlinedButton(onClick = { lastError = output.playOn(id, TestVibrations.amplitude(0.8f)) }) { Text("모터 $id") }
+                        }
+                    }
+                }
             }
             Section("멈춤") {
                 Button(onClick = { output.stop() }) { Text("지금 진동 멈춤") }

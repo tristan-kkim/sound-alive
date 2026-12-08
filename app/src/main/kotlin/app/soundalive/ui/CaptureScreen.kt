@@ -41,7 +41,11 @@ fun CaptureScreen(wide: Boolean, onStart: () -> Unit, onStop: () -> Unit) {
                 Note(detail)
                 Meter("소리 크기", st.level)
                 Meter("저음", st.bass)
+                Meter("효과음", st.foreground)
+                Meter("음높이", st.pitch)
                 Meter("진동 세기", st.amplitude)
+                KeyValue("좌우", if (st.channels >= 2) "%s %.0f%%".format(if (st.pan < -0.05f) "왼쪽" else if (st.pan > 0.05f) "오른쪽" else "가운데", kotlin.math.abs(st.pan) * 100) else "-")
+                KeyValue("퍼짐", "%.0f%%".format(st.width * 100))
             }
         },
         right = {
@@ -49,6 +53,8 @@ fun CaptureScreen(wide: Boolean, onStart: () -> Unit, onStop: () -> Unit) {
                 KeyValue("지금 재생 중인 소리", if (st.activeUsages.isEmpty()) "없음" else st.activeUsages.joinToString())
                 KeyValue("진동 방식", st.mode.ifEmpty { "-" })
                 KeyValue("표본율", if (st.sampleRate > 0) "${st.sampleRate} Hz" else "-")
+                KeyValue("받는 채널", if (st.channels > 0) "${st.channels}채널(좌우 분석)" else "-")
+                if (st.channelProbe.isNotEmpty()) KeyValue("다채널 시험", st.channelProbe)
                 KeyValue("캡처 버퍼", if (st.bufferMs > 0) "%.0f ms".format(st.bufferMs) else "-")
                 KeyValue("처리 시간(10ms당)", "%.2f ms".format(st.processMs))
                 KeyValue("진동 명령", "%.0f 회/초".format(st.commandsPerSec))
@@ -61,6 +67,7 @@ fun CaptureScreen(wide: Boolean, onStart: () -> Unit, onStop: () -> Unit) {
                 Note("3. 같은 사용자 프로필(업무 프로필과 개인 프로필 사이는 안 됨)")
                 Note("막힌 앱의 소리는 오류 없이 무음으로 들어옵니다. 그래서 '재생 중인 소리가 있는데 신호가 계속 0'이면 막혔다고 추정합니다. 앱이 재생을 열어 둔 채 조용할 때도 같은 표시가 나올 수 있습니다.")
             }
+            ControlSection()
             ConversionSettings(report)
         },
     )

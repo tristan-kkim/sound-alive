@@ -95,13 +95,27 @@ fun ConversionSettings(report: VibratorReport) {
             ModeChoice.entries.forEach { m ->
                 val enabled = when (m) {
                     ModeChoice.ENVELOPE -> report.envelopeSupported
+                    ModeChoice.FREQUENCY -> report.envelopeSupported && report.frequency != null
                     ModeChoice.AMPLITUDE -> report.hasAmplitudeControl
                     else -> true
                 }
                 FilterChip(selected = s.mode == m, enabled = enabled, onClick = { AppSettings.update { it.copy(mode = m) } }, label = { Text(m.label) })
             }
         }
-        Note("지금 쓰는 방식: ${AppSettings.resolveMode(report).name}")
+        Note("지금 쓰는 방식: ${AppSettings.resolveMode(report).name}. 주파수(실험)는 이어지는 진동도 음높이에 맞춘 주파수로 냅니다.")
+        ToggleRow("효과음 위주(배경음악 줄이기)", s.effectsOnly) { v -> AppSettings.update { it.copy(effectsOnly = v) } }
+        if (s.effectsOnly) {
+            LabeledSlider("음악 거르기 ${"%.0f".format(s.effectsThresholdDb)} dB", s.effectsThresholdDb, 1f..15f) { v -> AppSettings.update { it.copy(effectsThresholdDb = v) } }
+            Note("계속 깔리는 소리(배경음악, 긴 환경음)는 0.5초쯤 지나면 줄어들고, 그 위로 갑자기 솟는 소리에 반응합니다. 값을 올리면 음악에 덜 반응하지만 작은 효과음도 놓칩니다. 음악 속 북소리처럼 순간적인 소리는 완전히 거르지 못합니다.")
+        }
+        ToggleRow("음높이에 따라 질감 바꾸기", s.pitchTexture) { v -> AppSettings.update { it.copy(pitchTexture = v) } }
+        Note("낮은 소리는 매끈하게, 중간은 출렁이게, 높은 소리는 잘게 떨리게. 엔벨로프·주파수 방식에서는 날카로움·주파수도 높아집니다.")
+        ToggleRow("좌우 방향 패턴", s.spatial) { v -> AppSettings.update { it.copy(spatial = v) } }
+        Note("한쪽으로 치우친 타격은 왼쪽 '강-약', 오른쪽 '약-강' 두 번 치기로 냅니다. 넓게 퍼진 주변음은 약하고 부드럽게 냅니다.")
+        if ((report.vibratorIds?.size ?: 0) >= 2) {
+            ToggleRow("모터 ${report.vibratorIds!!.size}개를 좌우로 나눠 쓰기", s.splitMotors) { v -> AppSettings.update { it.copy(splitMotors = v) } }
+            ToggleRow("모터 좌우 바꾸기", s.swapMotors) { v -> AppSettings.update { it.copy(swapMotors = v) } }
+        }
         LabeledSlider("감도 ${"%+.0f".format(s.gainDb)} dB", s.gainDb, -12f..24f) { v -> AppSettings.update { it.copy(gainDb = v) } }
         LabeledSlider("저음 비중 ${(s.bassWeight * 100).roundToInt()}%", s.bassWeight, 0f..2f) { v -> AppSettings.update { it.copy(bassWeight = v) } }
         LabeledSlider("충격 비중 ${(s.transientWeight * 100).roundToInt()}%", s.transientWeight, 0f..2f) { v -> AppSettings.update { it.copy(transientWeight = v) } }
@@ -109,6 +123,14 @@ fun ConversionSettings(report: VibratorReport) {
             AppSettings.update { it.copy(chunkMs = (v / 10).roundToInt() * 10) }
         }
         Note("갱신 간격이 짧을수록 지연이 줄지만 vibrate() 호출이 잦아집니다. 기기에서 끊기면 늘려 봅니다.")
+    }
+}
+
+@Composable
+fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 

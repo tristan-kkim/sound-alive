@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val report = VibratorReport.read(this)
         Log.i("SoundAliveDiag", report.toText())
+        app.soundalive.control.OverlayService.sync(this)
         setContent {
             val dark = isSystemInDarkTheme()
             MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
