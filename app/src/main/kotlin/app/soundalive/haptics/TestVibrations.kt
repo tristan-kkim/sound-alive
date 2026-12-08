@@ -18,8 +18,14 @@ object TestVibrations {
         return VibrationEffect.createOneShot(ms, amp)
     }
 
-    /** 세기 제어가 없는 기기에서도 차이를 느낄 수 있는 길이 시험 */
-    fun onOff(ms: Long): VibrationEffect = VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)
+    /** 세기 제어가 없는 기기에서도 차이를 느낄 수 있는 길이 시험. 세기 제어가 되면 세기 상한도 적용한다. */
+    fun onOff(ms: Long, hasAmplitudeControl: Boolean): VibrationEffect =
+        if (hasAmplitudeControl) amplitude(1f, ms)
+        else VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)
+
+    /** 기기가 알려 준 제어점 최소 간격보다 짧게 잡지 않는다. */
+    var minControlPointMs: Long = 1
+    private fun d(ms: Long) = maxOf(ms, minControlPointMs)
 
     @RequiresApi(30)
     fun primitive(id: Int): VibrationEffect =
@@ -31,9 +37,9 @@ object TestVibrations {
         val a = (level * cap()).coerceIn(0f, 1f)
         return VibrationEffect.WaveformEnvelopeBuilder()
             .setInitialFrequencyHz(hz)
-            .addControlPoint(a, hz, 30)
-            .addControlPoint(a, hz, 370)
-            .addControlPoint(0f, hz, 30)
+            .addControlPoint(a, hz, d(30))
+            .addControlPoint(a, hz, d(370))
+            .addControlPoint(0f, hz, d(30))
             .build()
     }
 
@@ -44,11 +50,11 @@ object TestVibrations {
         val steps = 8
         val per = (2000L / steps).coerceAtMost(maxControlPointMs.takeIf { it > 0 } ?: 2000L)
         val b = VibrationEffect.WaveformEnvelopeBuilder().setInitialFrequencyHz(minHz)
-        b.addControlPoint(a, minHz, 30)
+        b.addControlPoint(a, minHz, d(30))
         for (i in 1..steps) {
-            b.addControlPoint(a, minHz + (maxHz - minHz) * i / steps, per)
+            b.addControlPoint(a, minHz + (maxHz - minHz) * i / steps, d(per))
         }
-        b.addControlPoint(0f, maxHz, 30)
+        b.addControlPoint(0f, maxHz, d(30))
         return b.build()
     }
 
@@ -58,9 +64,9 @@ object TestVibrations {
         val i = cap()
         return VibrationEffect.BasicEnvelopeBuilder()
             .setInitialSharpness(s)
-            .addControlPoint(i, s, 20)
-            .addControlPoint(i, s, 300)
-            .addControlPoint(0f, s, 40)
+            .addControlPoint(i, s, d(20))
+            .addControlPoint(i, s, d(300))
+            .addControlPoint(0f, s, d(40))
             .build()
     }
 

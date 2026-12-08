@@ -59,7 +59,7 @@ fun CaptureScreen(wide: Boolean, onStart: () -> Unit, onStop: () -> Unit) {
                 Note("1. 소리의 용도가 GAME, MEDIA, UNKNOWN 중 하나")
                 Note("2. 그 앱이 캡처를 허용(매니페스트 allowAudioPlaybackCapture, 캡처 정책 ALLOW_CAPTURE_BY_ALL). Android 10 이상을 대상으로 만든 앱은 따로 막지 않으면 허용")
                 Note("3. 같은 사용자 프로필(업무 프로필과 개인 프로필 사이는 안 됨)")
-                Note("막힌 앱의 소리는 오류 없이 무음으로 들어옵니다. 그래서 '다른 앱이 소리를 내는데 신호가 계속 0'이면 막혔다고 추정합니다.")
+                Note("막힌 앱의 소리는 오류 없이 무음으로 들어옵니다. 그래서 '재생 중인 소리가 있는데 신호가 계속 0'이면 막혔다고 추정합니다. 앱이 재생을 열어 둔 채 조용할 때도 같은 표시가 나올 수 있습니다.")
             }
             ConversionSettings(report)
         },
@@ -75,7 +75,7 @@ private fun statusText(running: Boolean, s: CaptureStatus, usages: List<String>)
         CaptureStatus.LIKELY_BLOCKED -> {
             val capturable = usages.any { it in CaptureService.CAPTURABLE_USAGES }
             "캡처가 막힌 것 같음" to if (capturable) {
-                "다른 앱이 소리를 내는데(${usages.joinToString()}) 받은 신호가 계속 0입니다. 그 앱이 다른 앱의 캡처를 막아 두었을 가능성이 큽니다. 이 앱에서는 우회할 수 없습니다."
+                "재생 중인 소리(${usages.joinToString()})가 있는데 받은 신호가 계속 0입니다. 그 앱이 다른 앱의 캡처를 막아 두었거나, 재생은 열어 둔 채 지금 조용한 것(일시정지·로딩 등)입니다. 소리가 나는데도 계속 이 표시면 막힌 것이고, 이 앱에서는 우회할 수 없습니다."
             } else {
                 "지금 나는 소리(${usages.joinToString()})는 Android가 캡처를 허락하지 않는 용도입니다(GAME, MEDIA, UNKNOWN만 가능)."
             }

@@ -123,7 +123,10 @@ private fun App(report: VibratorReport, player: TestSoundPlayer, onStartCapture:
     val wide = LocalConfiguration.current.screenWidthDp >= 600
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        val context = androidx.compose.ui.platform.LocalContext.current
         MasterBar(settings, onOff = {
+            // 지금 울리고 있는 시험 진동(최대 2초)까지 바로 멈춘다.
+            VibratorReport.vibrator(context).cancel()
             player.stop()
             onStopCapture()
             AppSettings.update { it.copy(enabled = false) }

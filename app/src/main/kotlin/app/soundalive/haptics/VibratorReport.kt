@@ -35,6 +35,8 @@ data class VibratorReport(
     /** API 31+ */
     val hapticGeneratorAvailable: Boolean?,
     val touchFeedbackEnabled: Boolean?,
+    /** 읽다가 실패한 항목(실기기에서 처음 도는 API 36 경로 등). 앱이 죽지 않고 화면에 보여 준다. */
+    val probeErrors: List<String> = emptyList(),
 ) {
     data class FrequencyInfo(
         val minHz: Float,
@@ -68,6 +70,7 @@ data class VibratorReport(
         appendLine("미리 정의된 효과: ${effects?.entries?.joinToString { "${it.key}=${it.value}" } ?: "-"}")
         appendLine("HapticGenerator: ${hapticGeneratorAvailable?.toString() ?: "API 31 미만"}")
         appendLine("터치 진동 설정: ${touchFeedbackEnabled?.toString() ?: "알 수 없음"}")
+        probeErrors.forEach { appendLine("읽기 오류: $it") }
     }
 
     private fun fmtHz(v: Float?, api: Int) = when {
@@ -104,7 +107,8 @@ data class VibratorReport(
             var envMaxCp: Long? = null
             var envMaxDur: Long? = null
             var freq: FrequencyInfo? = null
-            if (Build.VERSION.SDK_INT >= 36) {
+            val errors = mutableListOf<String>()
+            if (Build.VERSION.SDK_INT >= 36) try {
                 envSupported = v.areEnvelopeEffectsSupported()
                 val info = v.envelopeEffectInfo
                 envMaxSize = info.maxSize
@@ -117,9 +121,11 @@ data class VibratorReport(
                     val step = maxOf(1, all.size / 12)
                     freq = FrequencyInfo(p.minFrequencyHz, p.maxFrequencyHz, p.maxOutputAccelerationGs, all.filterIndexed { i, _ -> i % step == 0 })
                 }
+            } catch (e: Exception) {
+                errors += "엔벨로프·주파수 정보: ${e.javaClass.simpleName}: ${e.message}"
             }
 
-            val prims = if (Build.VERSION.SDK_INT >= 30) {
+            val prims = if (Build.VERSION.SDK_INT >= 30) runCatching {
                 val list = buildList {
                     add("CLICK" to VibrationEffect.Composition.PRIMITIVE_CLICK)
                     add("TICK" to VibrationEffect.Composition.PRIMITIVE_TICK)
@@ -134,9 +140,9 @@ data class VibratorReport(
                 }
                 val ok = v.arePrimitivesSupported(*list.map { it.second }.toIntArray())
                 list.mapIndexed { i, p -> p.first to ok[i] }.toMap()
-            } else null
+            }.onFailure { errors += "primitive: ${it.message}" }.getOrNull() else null
 
-            val effects = if (Build.VERSION.SDK_INT >= 30) {
+            val effects = if (Build.VERSION.SDK_INT >= 30) runCatching {
                 val list = listOf(
                     "CLICK" to VibrationEffect.EFFECT_CLICK,
                     "DOUBLE_CLICK" to VibrationEffect.EFFECT_DOUBLE_CLICK,
@@ -151,7 +157,7 @@ data class VibratorReport(
                         else -> "?"
                     }
                 }.toMap()
-            } else null
+            }.onFailure { errors += "effects: ${it.message}" }.getOrNull() else null
 
             val touch = runCatching {
                 @Suppress("DEPRECATION")
@@ -179,6 +185,7 @@ data class VibratorReport(
                 effects = effects,
                 hapticGeneratorAvailable = if (Build.VERSION.SDK_INT >= 31) HapticGenerator.isAvailable() else null,
                 touchFeedbackEnabled = touch,
+                probeErrors = errors,
             )
         }
     }

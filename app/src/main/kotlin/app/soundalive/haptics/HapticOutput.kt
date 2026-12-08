@@ -70,6 +70,15 @@ class HapticOutput(context: Context, private val report: VibratorReport) {
         }
     }
 
+    /** 시험 진동용: 효과를 만들거나 내다가 실패하면 앱을 죽이지 않고 오류 문장을 돌려준다. */
+    fun tryPlay(build: () -> VibrationEffect): String? = try {
+        play(build())
+        null
+    } catch (e: Exception) {
+        Log.w(TAG, "test vibration failed", e)
+        "${e.javaClass.simpleName}: ${e.message}"
+    }
+
     fun stop() = vibrator.cancel()
 
     companion object {

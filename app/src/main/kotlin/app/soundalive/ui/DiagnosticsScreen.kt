@@ -14,6 +14,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -26,6 +30,9 @@ import app.soundalive.haptics.VibratorReport
 fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
     val context = LocalContext.current
     val output = remember(report) { HapticOutput(context, report) }
+    TestVibrations.minControlPointMs = report.envelopeMinControlPointMs ?: 1
+    var lastError by remember { mutableStateOf<String?>(null) }
+    val play: (() -> android.os.VibrationEffect) -> Unit = { build -> lastError = output.tryPlay(build) }
     val conf = LocalConfiguration.current
     val screen = "${conf.screenWidthDp}×${conf.screenHeightDp}dp (${if (wide) "넓은 화면: 두 단" else "좁은 화면: 한 단"})"
     val text = report.toText(screen)
@@ -62,6 +69,7 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
                 KeyValue("미리 정의된 효과", report.effects?.entries?.joinToString { "${it.key} ${it.value}" } ?: "-")
                 KeyValue("HapticGenerator", report.hapticGeneratorAvailable?.let { if (it) "됨" else "안 됨" } ?: "API 31 미만")
                 KeyValue("터치 진동 설정", report.touchFeedbackEnabled?.let { if (it) "켜짐" else "꺼짐" } ?: "알 수 없음")
+                report.probeErrors.forEach { Text("읽기 오류: $it", color = MaterialTheme.colorScheme.error) }
             }
             Section("기록") {
                 Note("이 값을 복사하거나 공유해서 기기별 표에 남깁니다. 같은 내용이 logcat(태그 SoundAliveDiag)에도 찍힙니다.")
@@ -78,18 +86,24 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
             }
         },
         right = {
+            lastError?.let {
+                Section("시험 진동 오류") {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                    Note("이 기기에서 이 진동을 만들 수 없었습니다. 이 문장을 기록에 남겨 주세요.")
+                }
+            }
             Section("세기별 시험 진동") {
                 Note("모든 시험 진동은 위의 세기 상한을 곱해서 냅니다. 100%가 모터의 정상 최대입니다.")
                 if (!report.hasAmplitudeControl) Note("이 기기는 세기 제어가 없어 0이 아닌 세기는 모두 같은 세기로 납니다.")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0.1f, 0.25f, 0.5f, 0.75f, 1f).forEach { lv ->
-                        Button(onClick = { output.play(TestVibrations.amplitude(lv)) }) { Text("${(lv * 100).toInt()}%") }
+                        Button(onClick = { play { TestVibrations.amplitude(lv) } }) { Text("${(lv * 100).toInt()}%") }
                     }
                 }
                 Note("길이 시험(세기 제어 없는 기기용)")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(10L, 20L, 40L, 80L).forEach { ms ->
-                        OutlinedButton(onClick = { output.play(TestVibrations.onOff(ms)) }) { Text("${ms}ms") }
+                        OutlinedButton(onClick = { play { TestVibrations.onOff(ms, report.hasAmplitudeControl) } }) { Text("${ms}ms") }
                     }
                 }
             }
@@ -100,14 +114,14 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
                     val freqs = (0..4).map { f.minHz + (f.maxHz - f.minHz) * it / 4 }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         freqs.forEach { hz ->
-                            Button(onClick = { output.play(TestVibrations.frequency(hz)) }) { Text("%.0f Hz".format(hz)) }
+                            Button(onClick = { play { TestVibrations.frequency(hz) } }) { Text("%.0f Hz".format(hz)) }
                         }
                         if (res != null) {
-                            Button(onClick = { output.play(TestVibrations.frequency(res)) }) { Text("공진 %.0f Hz".format(res)) }
+                            Button(onClick = { play { TestVibrations.frequency(res) } }) { Text("공진 %.0f Hz".format(res)) }
                         }
                     }
                     OutlinedButton(onClick = {
-                        output.play(TestVibrations.sweep(f.minHz, f.maxHz, report.envelopeMaxControlPointMs ?: 1000))
+                        play { TestVibrations.sweep(f.minHz, f.maxHz, report.envelopeMaxControlPointMs ?: 1000) }
                     }) { Text("최저→최고 훑기(2초)") }
                     Note("주파수마다 같은 진폭을 넣어도 손에 느껴지는 세기는 다릅니다. 공진 주파수 근처가 가장 셉니다.")
                 } else {
@@ -123,7 +137,7 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
                     Note("날카로움 시험(BasicEnvelopeBuilder)")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(0f, 0.5f, 1f).forEach { s ->
-                            OutlinedButton(onClick = { output.play(TestVibrations.sharpness(s)) }) { Text("날카로움 $s") }
+                            OutlinedButton(onClick = { play { TestVibrations.sharpness(s) } }) { Text("날카로움 $s") }
                         }
                     }
                 }
@@ -147,7 +161,7 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
                     if (supported.isEmpty()) Note("지원하는 기본 효과가 없습니다.")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         supported.forEach { name ->
-                            ids[name]?.let { id -> OutlinedButton(onClick = { output.play(TestVibrations.primitive(id)) }) { Text(name) } }
+                            ids[name]?.let { id -> OutlinedButton(onClick = { play { TestVibrations.primitive(id) } }) { Text(name) } }
                         }
                     }
                 } else Note("API 30 미만")

@@ -21,10 +21,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
+      # GitHub 우분투 러너에는 Android SDK가 이미 있다. 필요한 플랫폼만 더한다.
       - name: Install Android platform 36
-        run: sdkmanager "platforms;android-36"
+        run: |
+          SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-36" > /dev/null
+          ls "$ANDROID_HOME/platforms"
 
       - uses: gradle/actions/setup-gradle@v4
 
