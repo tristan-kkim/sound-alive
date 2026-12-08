@@ -1,0 +1,378 @@
+package app.soundalive.capture
+
+import android.Manifest
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
+import androidx.core.content.ContextCompat
+import app.soundalive.AppSettings
+import app.soundalive.MainActivity
+import app.soundalive.R
+import app.soundalive.core.CaptureHealth
+import app.soundalive.core.CaptureStatus
+import app.soundalive.core.HapticPipeline
+import app.soundalive.core.VibrationCommand
+import app.soundalive.haptics.HapticOutput
+import app.soundalive.haptics.VibratorReport
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** 화면이 보는 캡처 상태. 화면은 접기/펼치기 때 다시 만들어지지만 이 값은 서비스와 함께 남는다. */
+data class CaptureUiState(
+    val running: Boolean = false,
+    val status: CaptureStatus = CaptureStatus.STARTING,
+    val level: Float = 0f,
+    val bass: Float = 0f,
+    val amplitude: Float = 0f,
+    val sampleRate: Int = 0,
+    val bufferMs: Float = 0f,
+    /** 10ms 구간 하나를 분석·명령하는 데 걸린 시간(평균, ms) */
+    val processMs: Float = 0f,
+    val commandsPerSec: Float = 0f,
+    /** AudioManager가 알려 주는 지금 재생 중인 소리의 용도들 */
+    val activeUsages: List<String> = emptyList(),
+    val mode: String = "",
+    val error: String? = null,
+    val stoppedReason: String? = null,
+)
+
+object CaptureState {
+    internal val mutable = MutableStateFlow(CaptureUiState())
+    val state: StateFlow<CaptureUiState> = mutable.asStateFlow()
+}
+
+/**
+ * 다른 앱이 재생하는 소리를 MediaProjection + AudioPlaybackCapture로 받아 진동으로 바꾸는 포그라운드 서비스.
+ *
+ * 순서(Android 14+ 요구 사항): 화면에서 사용자 동의를 받는다 → 이 서비스를 mediaProjection 유형으로
+ * startForeground → 그 뒤에 getMediaProjection. 화면 없이 소리만 받으므로 VirtualDisplay는 만들지 않는다.
+ */
+class CaptureService : Service() {
+    @Volatile private var running = false
+    private var thread: Thread? = null
+    private var projection: MediaProjection? = null
+    private val main = Handler(Looper.getMainLooper())
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopCapture("사용자가 멈춤")
+                return START_NOT_STICKY
+            }
+            ACTION_START -> {
+                val code = intent.getIntExtra(EXTRA_CODE, Activity.RESULT_CANCELED)
+                @Suppress("DEPRECATION")
+                val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(EXTRA_DATA, Intent::class.java) else intent.getParcelableExtra(EXTRA_DATA)
+                if (code != Activity.RESULT_OK || data == null) {
+                    fail("화면 공유(소리 캡처) 동의를 받지 못했습니다")
+                    return START_NOT_STICKY
+                }
+                startCapture(code, data)
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startCapture(code: Int, data: Intent) {
+        if (running) return
+        AppSettings.init(this)
+        createChannel()
+        val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!micGranted) {
+            fail("녹음 권한(RECORD_AUDIO)이 없습니다. 소리 캡처에 필요합니다")
+            return
+        }
+        try {
+            startForeground(NOTIF_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } catch (e: Exception) {
+            fail("포그라운드 서비스를 시작하지 못했습니다: ${e.message}")
+            return
+        }
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        val mp = try {
+            mpm.getMediaProjection(code, data)
+        } catch (e: Exception) {
+            fail("MediaProjection을 얻지 못했습니다: ${e.message}")
+            return
+        }
+        if (mp == null) {
+            fail("MediaProjection이 비어 있습니다")
+            return
+        }
+        projection = mp
+        mp.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                // 상태 표시줄 칩으로 멈추거나, 화면이 잠기거나, 다른 공유가 시작되면 여기로 온다.
+                main.post { if (projection != null) stopCapture("시스템이 캡처를 끝냈습니다(화면 잠금, 공유 중지 등)") }
+            }
+        }, main)
+
+        val record = try {
+            buildRecord(mp)
+        } catch (e: Exception) {
+            fail("AudioRecord를 만들지 못했습니다: ${e.message}")
+            return
+        }
+        running = true
+        CaptureState.mutable.value = CaptureUiState(running = true, sampleRate = record.sampleRate)
+        thread = Thread({ loop(record) }, "capture").also { it.start() }
+    }
+
+    private fun buildRecord(mp: MediaProjection): AudioRecord {
+        val config = AudioPlaybackCaptureConfiguration.Builder(mp)
+            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+            .build()
+        var lastError: Exception? = null
+        for (sr in intArrayOf(48_000, 44_100)) {
+            try {
+                val format = AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sr)
+                    .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                    .build()
+                val min = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+                val r = AudioRecord.Builder()
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(maxOf(min, sr / 50 * 4) * 2)
+                    .setAudioPlaybackCaptureConfig(config)
+                    .build()
+                if (r.state == AudioRecord.STATE_INITIALIZED) return r
+                r.release()
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("AudioRecord 초기화 실패")
+    }
+
+    private fun loop(record: AudioRecord) {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        val sr = record.sampleRate
+        val report = VibratorReport.read(this)
+        val output = HapticOutput(this, report)
+        val audio = getSystemService(AudioManager::class.java)
+        var settings = AppSettings.current
+        var mode = AppSettings.resolveMode(report)
+        fun newPipeline() = HapticPipeline(
+            sampleRate = sr,
+            mode = mode,
+            settings = settings.hapticSettings(),
+            chunkFrames = (settings.chunkMs / 10).coerceIn(1, 10),
+            minControlPointMs = report.envelopeMinControlPointMs ?: 10,
+        ).apply { gainDb = settings.gainDb }
+        var pipeline = newPipeline()
+        val health = CaptureHealth()
+        // 10ms 분량(스테레오 16비트)씩 읽는다.
+        val frameSamples = sr / 100
+        val stereo = ShortArray(frameSamples * 2)
+        val mono = FloatArray(frameSamples)
+        var lastUi = 0L
+        var lastUsageCheck = 0L
+        var otherPlaying = false
+        var usages = emptyList<String>()
+        var procNs = 0L
+        var procCount = 0
+        var cmdCount = 0
+        var cmdWindowStart = SystemClock.elapsedRealtime()
+        var cmdRate = 0f
+        var lastFeatures: app.soundalive.core.FrameFeatures? = null
+        var lastAmp = 0f
+        var status = CaptureStatus.STARTING
+
+        try {
+            record.startRecording()
+            while (running) {
+                val n = record.read(stereo, 0, stereo.size, AudioRecord.READ_BLOCKING)
+                if (n <= 0) {
+                    if (n < 0) throw IllegalStateException("AudioRecord.read 오류 $n")
+                    continue
+                }
+                val t0 = System.nanoTime()
+                // 설정이 바뀌면 변환기를 다시 만든다(세기 상한·끄기는 즉시 반영).
+                val now = AppSettings.current
+                if (now != settings) {
+                    val modeChanged = now.mode != settings.mode || now.chunkMs != settings.chunkMs
+                    settings = now
+                    if (modeChanged) {
+                        mode = AppSettings.resolveMode(report)
+                        output.execute(VibrationCommand.Stop)
+                        pipeline = newPipeline()
+                    } else {
+                        pipeline.settings = now.hapticSettings()
+                        pipeline.gainDb = now.gainDb
+                    }
+                    if (!now.enabled) output.stop()
+                }
+                val frames = n / 2
+                for (i in 0 until frames) {
+                    mono[i] = (stereo[2 * i] + stereo[2 * i + 1]) / 65536f
+                }
+                pipeline.process(mono, 0, frames) { step ->
+                    lastFeatures = step.features
+                    lastAmp = step.frame.amplitude
+                    status = health.update(step.features.peak, otherPlaying)
+                    step.command?.let {
+                        output.execute(it)
+                        cmdCount++
+                    }
+                }
+                procNs += System.nanoTime() - t0
+                procCount++
+
+                val ms = SystemClock.elapsedRealtime()
+                if (ms - lastUsageCheck > 500) {
+                    lastUsageCheck = ms
+                    val configs = runCatching { audio.activePlaybackConfigurations }.getOrDefault(emptyList())
+                    usages = configs.map { usageName(it.audioAttributes.usage) }.distinct()
+                    otherPlaying = configs.isNotEmpty()
+                }
+                if (ms - cmdWindowStart >= 1000) {
+                    cmdRate = cmdCount * 1000f / (ms - cmdWindowStart)
+                    cmdCount = 0
+                    cmdWindowStart = ms
+                }
+                if (ms - lastUi > 50) {
+                    lastUi = ms
+                    val f = lastFeatures
+                    CaptureState.mutable.value = CaptureState.mutable.value.copy(
+                        running = true,
+                        status = status,
+                        level = f?.loudness ?: 0f,
+                        bass = f?.bass ?: 0f,
+                        amplitude = lastAmp,
+                        sampleRate = sr,
+                        bufferMs = record.bufferSizeInFrames * 1000f / sr,
+                        processMs = if (procCount > 0) procNs / 1e6f / procCount else 0f,
+                        commandsPerSec = cmdRate,
+                        activeUsages = usages,
+                        mode = mode.name,
+                    )
+                    procNs = 0; procCount = 0
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "capture loop failed", e)
+            main.post { fail("캡처 중 오류: ${e.message}") }
+        } finally {
+            output.stop()
+            runCatching { record.stop() }
+            record.release()
+        }
+    }
+
+    private fun stopCapture(reason: String) {
+        running = false
+        thread?.join(500)
+        thread = null
+        val p = projection
+        projection = null
+        p?.stop()
+        CaptureState.mutable.value = CaptureState.mutable.value.copy(running = false, stoppedReason = reason, amplitude = 0f)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun fail(message: String) {
+        Log.w(TAG, message)
+        running = false
+        val p = projection
+        projection = null
+        p?.stop()
+        CaptureState.mutable.value = CaptureState.mutable.value.copy(running = false, error = message)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        if (running) stopCapture("서비스 종료")
+        super.onDestroy()
+    }
+
+    private fun createChannel() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "소리 캡처", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    private fun notification(): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, CaptureService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+        )
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("sound-alive: 소리를 진동으로 바꾸는 중")
+            .setContentText("다른 앱의 소리를 받아 진동으로 재생합니다")
+            .setContentIntent(open)
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "멈춤", stop).build())
+            .build()
+    }
+
+    companion object {
+        private const val TAG = "SoundAliveCapture"
+        private const val CHANNEL = "capture"
+        private const val NOTIF_ID = 1
+        const val ACTION_START = "app.soundalive.START"
+        const val ACTION_STOP = "app.soundalive.STOP"
+        const val EXTRA_CODE = "code"
+        const val EXTRA_DATA = "data"
+
+        fun start(context: Context, resultCode: Int, data: Intent) {
+            CaptureState.mutable.value = CaptureUiState()
+            val i = Intent(context, CaptureService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_CODE, resultCode)
+                .putExtra(EXTRA_DATA, data)
+            ContextCompat.startForegroundService(context, i)
+        }
+
+        fun stop(context: Context) {
+            if (!CaptureState.state.value.running) return
+            context.startService(Intent(context, CaptureService::class.java).setAction(ACTION_STOP))
+        }
+
+        fun usageName(u: Int): String = when (u) {
+            AudioAttributes.USAGE_GAME -> "GAME"
+            AudioAttributes.USAGE_MEDIA -> "MEDIA"
+            AudioAttributes.USAGE_UNKNOWN -> "UNKNOWN"
+            AudioAttributes.USAGE_ASSISTANCE_SONIFICATION -> "SONIFICATION"
+            AudioAttributes.USAGE_NOTIFICATION -> "NOTIFICATION"
+            AudioAttributes.USAGE_VOICE_COMMUNICATION -> "VOICE_CALL"
+            AudioAttributes.USAGE_ALARM -> "ALARM"
+            AudioAttributes.USAGE_ASSISTANT -> "ASSISTANT"
+            AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE -> "NAVIGATION"
+            AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY -> "ACCESSIBILITY"
+            else -> "usage $u"
+        }
+
+        val CAPTURABLE_USAGES = setOf("GAME", "MEDIA", "UNKNOWN")
+    }
+}
