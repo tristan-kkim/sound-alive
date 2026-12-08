@@ -1,0 +1,115 @@
+package app.soundalive.ui
+
+import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.soundalive.AppSettings
+import app.soundalive.ModeChoice
+import app.soundalive.capture.CaptureUiState
+import app.soundalive.capture.DeviceHapticEngine
+import app.soundalive.haptics.HapticTrace
+import app.soundalive.haptics.VibratorReport
+import kotlin.math.roundToInt
+
+/** 대역별 막대(EQ 미터)와 지금 나가는 진동. 소리와 진동이 맞는지 눈으로 맞춰 보는 용도. */
+@Composable
+fun EqSection(st: CaptureUiState) {
+    val context = LocalContext.current
+    Section("소리 대역과 진동(실시간)") {
+        Row(Modifier.fillMaxWidth().height(120.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
+            Bar("저음\n~150Hz", st.bandBass, Modifier.weight(1f))
+            Bar("중저음\n~600Hz", st.bandLowMid, Modifier.weight(1f))
+            Bar("중음\n~2kHz", st.bandMid, Modifier.weight(1f))
+            Bar("고음\n2kHz~", st.bandHigh, Modifier.weight(1f))
+            Bar("진동\n세기", st.outputLevel.coerceAtLeast(st.amplitude), Modifier.weight(1f), MaterialTheme.colorScheme.tertiary)
+        }
+        KeyValue("지금 진동", if (st.outputKind.isEmpty()) "-" else "${st.outputKind} ${(st.outputLevel * 100).roundToInt()}%")
+        KeyValue("최근 타격", if (st.recentHits.isEmpty()) "-" else st.recentHits.take(8).joinToString("  "))
+        Note("대역 분담 방식: 저음은 세기 파형, 저음이 솟으면 THUD, 중음이 솟으면 CLICK, 고음이 솟으면 TICK. 음악용(효과음 위주 끔)이면 이어지는 중·고음도 LOW_TICK·TICK 반복.")
+        OutlinedButton(onClick = {
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, HapticTrace.csv())
+            context.startActivity(Intent.createChooser(send, "최근 10초 기록 공유"))
+        }) { Text("최근 10초 기록 공유(CSV)") }
+        Note("기록: 10ms마다 대역별 크기(dB), 대역별 솟음, 변환 세기, Vibrator에 넘긴 명령. 시험 소리 재생 중에도 쌓입니다.")
+    }
+}
+
+@Composable
+private fun Bar(label: String, value: Float, modifier: Modifier, color: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.primary) {
+    Column(modifier.fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+        Box(
+            Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Box(Modifier.fillMaxWidth().fillMaxHeight(value.coerceIn(0f, 1f)).background(color))
+        }
+        Text(label, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 2.dp))
+    }
+}
+
+/** 방식·프리셋·효과음 위주를 캡처 화면에서 바로 바꾼다. 캡처 중에도 바로 반영된다. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun QuickModeSection(report: VibratorReport, st: CaptureUiState) {
+    val s by AppSettings.state.collectAsStateWithLifecycle()
+    val engineOk = DeviceHapticEngine.isAvailable()
+    Section("방식") {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { AppSettings.applyGamePreset() }) { Text("게임용") }
+            Button(onClick = { AppSettings.applyMusicPreset() }) { Text("음악용") }
+        }
+        Note("게임용: 대역 분담 + 효과음 위주(배경음악 거름). 음악용: 대역 분담 + 계속 깔리는 소리에도 반응.")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                ModeChoice.BANDS to "대역 분담(새)",
+                ModeChoice.DEVICE_ENGINE to "기기 햅틱 엔진",
+                ModeChoice.AMPLITUDE to "세기 파형(0.2.0)",
+                ModeChoice.AUTO to "자동",
+            ).forEach { (m, label) ->
+                FilterChip(
+                    selected = s.mode == m,
+                    enabled = m != ModeChoice.DEVICE_ENGINE || engineOk,
+                    onClick = { AppSettings.update { it.copy(mode = m) } },
+                    label = { Text(label) },
+                )
+            }
+        }
+        Note("지금: ${if (st.engineActive) "기기 햅틱 엔진(HapticGenerator)" else AppSettings.resolveMode(report).name}")
+        if (!engineOk) Note("이 기기는 HapticGenerator가 없어 기기 햅틱 엔진을 쓸 수 없습니다.")
+        st.engineNote?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        ToggleRow("효과음 위주(배경음악 거르기)", s.effectsOnly) { v -> AppSettings.update { it.copy(effectsOnly = v) } }
+        if (s.mode == ModeChoice.DEVICE_ENGINE) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("다시 내보내는 소리 ${(s.engineVolume * 100).roundToInt()}%", Modifier.width(170.dp))
+                Slider(value = s.engineVolume, onValueChange = { v -> AppSettings.update { it.copy(engineVolume = v) } }, valueRange = 0f..0.5f, modifier = Modifier.weight(1f))
+            }
+            Note("기기 햅틱 엔진은 받은 소리를 이 앱이 작게 다시 재생하고, 그 소리에서 기기가 진동을 만듭니다. 게임 소리가 조금 늦게 한 번 더 작게 들립니다. 0%로 하면 진동도 없어질 수 있습니다. 세기 상한과 효과음 위주는 이 방식에 적용되지 않습니다(기기가 정합니다).")
+        }
+    }
+}
