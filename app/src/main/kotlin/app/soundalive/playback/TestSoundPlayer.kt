@@ -57,7 +57,8 @@ class TestSoundPlayer(private val context: Context) {
 
     private fun run(sound: TestSound, muteAudio: Boolean, engine: Engine, blockCapture: Boolean) {
         val sr = SAMPLE_RATE
-        val samples = sound.synthesize(sr)
+        val stereo = sound.synthesizeStereo(sr)
+        val frameCount = stereo.size / 2
         val report = VibratorReport.read(context)
         val output = HapticOutput(context, report)
         val settings = AppSettings.current
@@ -68,11 +69,11 @@ class TestSoundPlayer(private val context: Context) {
             settings = settings.hapticSettings(),
             chunkFrames = (settings.chunkMs / 10).coerceIn(1, 10),
             minControlPointMs = report.envelopeMinControlPointMs ?: 10,
-        ).apply { gainDb = settings.gainDb }
-        val steps = pipeline.processAll(samples + FloatArray(sr / 2))
+        ).apply { gainDb = settings.gainDb; effectsThresholdDb = settings.effectsThresholdDb }
+        val steps = pipeline.processStereoAll(stereo + FloatArray(sr))
         val frameSize = pipeline.extractor.frameSize
 
-        val pcm = ShortArray(samples.size) { (samples[it] * 32767f).toInt().coerceIn(-32768, 32767).toShort() }
+        val pcm = ShortArray(stereo.size) { (stereo[it] * 32767f).toInt().coerceIn(-32768, 32767).toShort() }
         val audioManager = context.getSystemService(AudioManager::class.java)
         val attrs = AudioAttributes.Builder()
             // GAME 용도: 실제 게임 소리와 같은 경로. 캡처 화면에서 이 소리가 잡히는지도 볼 수 있다.
@@ -88,7 +89,7 @@ class TestSoundPlayer(private val context: Context) {
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setSampleRate(sr)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build()
             )
             .setTransferMode(AudioTrack.MODE_STATIC)
@@ -122,7 +123,7 @@ class TestSoundPlayer(private val context: Context) {
             while (!stopRequested) {
                 val head = track.playbackHeadPosition
                 val frame = head / frameSize
-                val done = track.playState != AudioTrack.PLAYSTATE_PLAYING || head >= samples.size
+                val done = track.playState != AudioTrack.PLAYSTATE_PLAYING || head >= frameCount
                 val upTo = if (done) totalFrames else minOf(frame + 1, totalFrames)
                 var amp = _state.value.amplitude
                 while (next < upTo) {

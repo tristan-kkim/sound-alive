@@ -14,6 +14,7 @@ enum class ModeChoice(val label: String) {
     AMPLITUDE("세기 제어"),
     ON_OFF("켜기/끄기"),
     ENVELOPE("엔벨로프(Android 16+)"),
+    FREQUENCY("주파수(실험, Android 16+)"),
 }
 
 data class UserSettings(
@@ -28,11 +29,28 @@ data class UserSettings(
     val chunkMs: Int = 30,
     val bassWeight: Float = 1f,
     val transientWeight: Float = 1f,
+    /** 효과음 위주(계속 깔리는 배경음악·환경음에는 덜 반응) */
+    val effectsOnly: Boolean = true,
+    /** 효과음으로 보기 시작하는 "배경보다 솟은 정도"(dB). 클수록 음악에 덜 반응 */
+    val effectsThresholdDb: Float = 5f,
+    /** 음높이에 따라 질감을 바꾼다 */
+    val pitchTexture: Boolean = true,
+    /** 좌우·퍼짐에 따라 패턴을 바꾼다 */
+    val spatial: Boolean = true,
+    /** 모터가 둘 이상일 때 좌우로 나눠 울린다 */
+    val splitMotors: Boolean = true,
+    /** 두 모터의 좌우를 바꾼다(어느 쪽이 왼쪽인지 기기가 알려 주지 않는다) */
+    val swapMotors: Boolean = false,
+    /** 다른 앱 위에 떠 있는 켜기/끄기 버튼 */
+    val overlay: Boolean = false,
 ) {
     fun hapticSettings() = HapticSettings(
         intensity = if (enabled) intensity else 0f,
         bassWeight = bassWeight,
         transientWeight = transientWeight,
+        effectsOnly = effectsOnly,
+        pitchTexture = pitchTexture,
+        spatial = spatial,
     )
 }
 
@@ -58,6 +76,13 @@ object AppSettings {
             chunkMs = p.getInt("chunkMs", 30),
             bassWeight = p.getFloat("bassWeight", 1f),
             transientWeight = p.getFloat("transientWeight", 1f),
+            effectsOnly = p.getBoolean("effectsOnly", true),
+            effectsThresholdDb = p.getFloat("effectsThresholdDb", 5f),
+            pitchTexture = p.getBoolean("pitchTexture", true),
+            spatial = p.getBoolean("spatial", true),
+            splitMotors = p.getBoolean("splitMotors", true),
+            swapMotors = p.getBoolean("swapMotors", false),
+            overlay = p.getBoolean("overlay", false),
         )
     }
 
@@ -72,6 +97,13 @@ object AppSettings {
             ?.putInt("chunkMs", s.chunkMs)
             ?.putFloat("bassWeight", s.bassWeight)
             ?.putFloat("transientWeight", s.transientWeight)
+            ?.putBoolean("effectsOnly", s.effectsOnly)
+            ?.putFloat("effectsThresholdDb", s.effectsThresholdDb)
+            ?.putBoolean("pitchTexture", s.pitchTexture)
+            ?.putBoolean("spatial", s.spatial)
+            ?.putBoolean("splitMotors", s.splitMotors)
+            ?.putBoolean("swapMotors", s.swapMotors)
+            ?.putBoolean("overlay", s.overlay)
             ?.apply()
     }
 
@@ -79,6 +111,11 @@ object AppSettings {
         ModeChoice.AMPLITUDE -> HapticMode.AMPLITUDE
         ModeChoice.ON_OFF -> HapticMode.ON_OFF
         ModeChoice.ENVELOPE -> if (caps.envelopeSupported) HapticMode.ENVELOPE else HapticMode.AMPLITUDE
+        ModeChoice.FREQUENCY -> when {
+            caps.envelopeSupported && caps.frequency != null -> HapticMode.FREQUENCY
+            caps.envelopeSupported -> HapticMode.ENVELOPE
+            else -> HapticMode.AMPLITUDE
+        }
         ModeChoice.AUTO -> when {
             caps.envelopeSupported -> HapticMode.ENVELOPE
             caps.hasAmplitudeControl -> HapticMode.AMPLITUDE

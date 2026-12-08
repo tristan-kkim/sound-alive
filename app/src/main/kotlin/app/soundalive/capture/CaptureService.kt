@@ -33,6 +33,7 @@ import app.soundalive.core.CaptureHealth
 import app.soundalive.core.CaptureStatus
 import app.soundalive.core.HapticPipeline
 import app.soundalive.core.VibrationCommand
+import app.soundalive.haptics.DisplayInfo
 import app.soundalive.haptics.HapticOutput
 import app.soundalive.haptics.VibratorReport
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +55,13 @@ data class CaptureUiState(
     /** AudioManager가 알려 주는 지금 재생 중인 소리의 용도들 */
     val activeUsages: List<String> = emptyList(),
     val mode: String = "",
+    /** 실제로 받는 채널 수와, 더 많은 채널을 열어 본 결과 */
+    val channels: Int = 0,
+    val channelProbe: String = "",
+    val pitch: Float = 0f,
+    val pan: Float = 0f,
+    val width: Float = 0f,
+    val foreground: Float = 0f,
     val error: String? = null,
     val stoppedReason: String? = null,
 )
@@ -80,6 +88,7 @@ class CaptureService : Service() {
     @Volatile private var otherPlaying = false
     @Volatile private var usages: List<String> = emptyList()
     @Volatile private var cmdTotal = 0L
+    private var watchTicks = 0
     private val watchdog = object : Runnable {
         override fun run() {
             if (!running) return
@@ -97,8 +106,10 @@ class CaptureService : Service() {
                 cur.copy(status = status, level = 0f, bass = 0f, amplitude = 0f, activeUsages = usages, commandsPerSec = 0f)
             }
             val st = CaptureState.mutable.value
-            Log.d(TAG, "status=${st.status} level=%.2f bass=%.2f amp=%.2f cmds=%.0f/s total=$cmdTotal usages=$usages proc=%.2fms"
-                .format(st.level, st.bass, st.amplitude, st.commandsPerSec, st.processMs))
+            Log.d(TAG, "status=${st.status} level=%.2f bass=%.2f fg=%.2f pitch=%.2f pan=%+.2f width=%.2f amp=%.2f cmds=%.0f/s total=$cmdTotal usages=$usages proc=%.2fms"
+                .format(st.level, st.bass, st.foreground, st.pitch, st.pan, st.width, st.amplitude, st.commandsPerSec, st.processMs))
+            // 폴더블에서 화면이 꺼지지 않는다는 보고를 확인하기 위해 10초마다 화면 상태를 남긴다.
+            if (++watchTicks % 10 == 1) Log.i(TAG, "displays: " + DisplayInfo.describe(this@CaptureService).joinToString(" | "))
             main.postDelayed(this, 1000)
         }
     }
@@ -166,20 +177,51 @@ class CaptureService : Service() {
             fail("AudioRecord를 만들지 못했습니다: ${e.message}")
             return
         }
+        val probe = probeChannels(mp)
+        Log.i(TAG, "capture channels=${record.channelCount} probe: $probe")
         running = true
         this.record = record
         synchronized(health) { health.start(SystemClock.elapsedRealtime()) }
-        CaptureState.mutable.value = CaptureUiState(running = true, sampleRate = record.sampleRate)
+        CaptureState.mutable.value = CaptureUiState(running = true, sampleRate = record.sampleRate, channels = record.channelCount, channelProbe = probe)
         thread = Thread({ loop(record) }, "capture").also { it.start() }
         main.postDelayed(watchdog, 1000)
     }
 
+    private fun captureConfig(mp: MediaProjection) = AudioPlaybackCaptureConfiguration.Builder(mp)
+        .addMatchingUsage(AudioAttributes.USAGE_GAME)
+        .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+        .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+        .build()
+
+    /**
+     * 스테레오보다 많은 채널(5.1, 7.1)을 받을 수 있는지 열어만 보고 닫는다. 문서에 캡처 채널 수가 적혀 있지 않아 기기에서 확인한다.
+     * 실제 캡처는 언제나 스테레오로 한다(채널 순서가 보장되지 않는 다채널을 섣불리 쓰지 않는다).
+     */
+    private fun probeChannels(mp: MediaProjection): String = listOf(6, 8).joinToString(", ") { ch ->
+        val r = runCatching {
+            AudioRecord.Builder()
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(48_000)
+                        .setChannelIndexMask((1 shl ch) - 1)
+                        .build()
+                )
+                .setAudioPlaybackCaptureConfig(captureConfig(mp))
+                .build()
+        }
+        val rec = r.getOrNull()
+        val result = when {
+            rec == null -> "${ch}채널 안 됨(${r.exceptionOrNull()?.javaClass?.simpleName})"
+            rec.state != AudioRecord.STATE_INITIALIZED -> "${ch}채널 안 됨(초기화 실패)"
+            else -> "${ch}채널 열림(${rec.channelCount}ch)"
+        }
+        rec?.release()
+        result
+    }
+
     private fun buildRecord(mp: MediaProjection): AudioRecord {
-        val config = AudioPlaybackCaptureConfiguration.Builder(mp)
-            .addMatchingUsage(AudioAttributes.USAGE_GAME)
-            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-            .build()
+        val config = captureConfig(mp)
         var lastError: Exception? = null
         for (sr in intArrayOf(48_000, 44_100)) {
             try {
@@ -218,12 +260,12 @@ class CaptureService : Service() {
             settings = settings.hapticSettings(),
             chunkFrames = (settings.chunkMs / 10).coerceIn(1, 10),
             minControlPointMs = report.envelopeMinControlPointMs ?: 10,
-        ).apply { gainDb = settings.gainDb }
+        ).apply { gainDb = settings.gainDb; effectsThresholdDb = settings.effectsThresholdDb }
         var pipeline = newPipeline()
         // 10ms 분량(스테레오 16비트)씩 읽는다.
         val frameSamples = sr / 100
         val stereo = ShortArray(frameSamples * 2)
-        val mono = FloatArray(frameSamples)
+        val stereoF = FloatArray(frameSamples * 2)
         var lastUi = 0L
         var procNs = 0L
         var procCount = 0
@@ -255,14 +297,13 @@ class CaptureService : Service() {
                     } else {
                         pipeline.settings = now.hapticSettings()
                         pipeline.gainDb = now.gainDb
+                        pipeline.effectsThresholdDb = now.effectsThresholdDb
                     }
                     if (!now.enabled) output.stop()
                 }
                 val frames = n / 2
-                for (i in 0 until frames) {
-                    mono[i] = (stereo[2 * i] + stereo[2 * i + 1]) / 65536f
-                }
-                pipeline.process(mono, 0, frames) { step ->
+                for (i in 0 until frames * 2) stereoF[i] = stereo[i] / 32768f
+                pipeline.processStereo(stereoF, 0, frames) { step ->
                     lastFeatures = step.features
                     lastAmp = step.frame.amplitude
                     synchronized(health) { health.onFrame(nowMs, step.features.peak) }
@@ -288,6 +329,10 @@ class CaptureService : Service() {
                         running = true,
                         level = f?.loudness ?: 0f,
                         bass = f?.bass ?: 0f,
+                        pitch = f?.pitch ?: 0f,
+                        pan = f?.pan ?: 0f,
+                        width = f?.width ?: 0f,
+                        foreground = f?.foreground ?: 0f,
                         amplitude = lastAmp,
                         sampleRate = sr,
                         bufferMs = record.bufferSizeInFrames * 1000f / sr,

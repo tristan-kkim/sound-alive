@@ -3,9 +3,11 @@ package app.soundalive.haptics
 import android.content.Context
 import android.media.AudioAttributes
 import android.os.Build
+import android.os.CombinedVibration
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import app.soundalive.AppSettings
 import app.soundalive.core.VibrationCommand
@@ -17,9 +19,12 @@ import app.soundalive.core.VibrationCommand
  * - 진폭은 항상 1..255(정상 최대)로 자른다. 255를 넘길 방법은 두지 않는다.
  * - 설정에서 진동을 끄면 아무것도 내지 않고, 끄는 순간 진행 중인 진동도 멈춘다.
  * - 엔벨로프는 기기가 알려 준 제어점 간격 범위 안으로 맞춘다.
+ * - 모터가 둘 이상이면(설정에서 켰을 때) 좌우 위치에 따라 두 모터에 세기를 나눈다. 각 모터는 원래 세기를 넘지 않는다.
  */
 class HapticOutput(context: Context, private val report: VibratorReport) {
     val vibrator: Vibrator = VibratorReport.vibrator(context)
+    private val manager: VibratorManager? =
+        if (Build.VERSION.SDK_INT >= 31) context.getSystemService(VibratorManager::class.java) else null
 
     @Volatile
     var commandCount = 0L
@@ -27,22 +32,91 @@ class HapticOutput(context: Context, private val report: VibratorReport) {
 
     fun execute(cmd: VibrationCommand) {
         if (!AppSettings.current.enabled) {
-            if (cmd == VibrationCommand.Stop) vibrator.cancel()
+            if (cmd == VibrationCommand.Stop) stop()
             return
         }
+        if (cmd is VibrationCommand.Waveform && splitAcrossMotors()) {
+            if (playSplit(cmd)) return
+        }
         val effect: VibrationEffect? = when (cmd) {
-            is VibrationCommand.Waveform -> {
-                val amps = IntArray(cmd.amplitudes.size) { cmd.amplitudes[it].coerceIn(0, 255) }
-                VibrationEffect.createWaveform(cmd.timingsMs, amps, -1)
-            }
+            is VibrationCommand.Waveform -> waveform(cmd.timingsMs, cmd.amplitudes, 1f)
             is VibrationCommand.Pulse -> VibrationEffect.createOneShot(cmd.durationMs.coerceIn(1, 200), VibrationEffect.DEFAULT_AMPLITUDE)
             is VibrationCommand.Envelope -> envelope(cmd)
+            is VibrationCommand.Frequency -> frequency(cmd)
             VibrationCommand.Stop -> {
-                vibrator.cancel()
+                stop()
                 null
             }
         }
         if (effect != null) play(effect)
+    }
+
+    private fun waveform(timings: LongArray, amps: IntArray, gain: Float): VibrationEffect {
+        val a = IntArray(amps.size) { (amps[it] * gain.coerceIn(0f, 1f)).toInt().coerceIn(0, 255) }
+        return VibrationEffect.createWaveform(timings, a, -1)
+    }
+
+    /** 모터가 둘 이상이고 사용자가 켰을 때만. 어느 모터가 왼쪽인지는 알 수 없어 설정으로 바꿀 수 있게 했다. */
+    private fun splitAcrossMotors(): Boolean =
+        Build.VERSION.SDK_INT >= 33 && AppSettings.current.splitMotors && (report.vibratorIds?.size ?: 0) >= 2
+
+    private fun playSplit(cmd: VibrationCommand.Waveform): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
+        val ids = report.vibratorIds ?: return false
+        val (idA, idB) = if (AppSettings.current.swapMotors) ids[1] to ids[0] else ids[0] to ids[1]
+        // pan -1(왼쪽): 왼쪽 모터 100%, 오른쪽 0% / 가운데: 둘 다 100%
+        val gainLeft = (1f - cmd.pan).coerceIn(0f, 1f)
+        val gainRight = (1f + cmd.pan).coerceIn(0f, 1f)
+        return runCatching {
+            val combined = CombinedVibration.startParallel()
+                .addVibrator(idA, waveform(cmd.timingsMs, cmd.amplitudes, gainLeft))
+                .addVibrator(idB, waveform(cmd.timingsMs, cmd.amplitudes, gainRight))
+                .combine()
+            commandCount++
+            manager!!.vibrate(combined, vibrationAttributes())
+            true
+        }.onFailure { Log.w(TAG, "split vibration failed", it) }.getOrDefault(false)
+    }
+
+    /** pitch(0..1) → 기기의 쓸 만한 주파수 범위 안의 Hz. 범위 밖 주파수는 재생되지 않으므로 반드시 안으로 자른다. */
+    private fun pitchToHz(pitch: Float): Float? {
+        val f = report.frequency ?: return null
+        val lo = f.usableMinHz
+        val hi = f.usableMaxHz
+        if (!(hi > lo)) return null
+        return (lo + (hi - lo) * pitch.coerceIn(0f, 1f)).coerceIn(f.minHz, f.maxHz)
+    }
+
+    private fun frequency(cmd: VibrationCommand.Frequency): VibrationEffect? {
+        if (Build.VERSION.SDK_INT < 36 || !report.envelopeSupported || report.frequency == null) {
+            // 주파수 제어가 없으면 같은 세기 waveform으로 낸다.
+            val t = LongArray(cmd.points.size) { cmd.points[it].durationMs }
+            val a = IntArray(cmd.points.size) { app.soundalive.core.VibrationPlanner.toAmp(cmd.points[it].amplitude) }
+            return if (a.any { it > 0 }) VibrationEffect.createWaveform(t, a, -1) else null
+        }
+        val minMs = report.envelopeMinControlPointMs ?: 1
+        val maxMs = report.envelopeMaxControlPointMs?.takeIf { it > 0 } ?: 1000
+        // 제어점 최소 간격보다 짧은 점은 이웃과 합친다.
+        val merged = ArrayList<app.soundalive.core.FrequencyPoint>()
+        var accA = 0f; var accP = 0f; var accMs = 0L; var cnt = 0
+        for (p in cmd.points) {
+            accA = maxOf(accA, p.amplitude); accP += p.pitch; accMs += p.durationMs; cnt++
+            if (accMs >= minMs) {
+                merged += app.soundalive.core.FrequencyPoint(accA, accP / cnt, accMs)
+                accA = 0f; accP = 0f; accMs = 0; cnt = 0
+            }
+        }
+        if (cnt > 0) merged += app.soundalive.core.FrequencyPoint(accA, accP / cnt, maxOf(accMs, minMs))
+        return runCatching {
+            val first = pitchToHz(merged.first().pitch)!!
+            // 첫 점까지 0에서 올라오는 시간은 가장 짧게(빌더가 항상 0에서 시작한다).
+            val b = VibrationEffect.WaveformEnvelopeBuilder().setInitialFrequencyHz(first)
+            merged.forEachIndexed { i, p ->
+                val d = if (i == 0) minMs else p.durationMs.coerceIn(minMs, maxMs)
+                b.addControlPoint(p.amplitude.coerceIn(0f, 1f), pitchToHz(p.pitch)!!, d)
+            }
+            b.build()
+        }.onFailure { Log.w(TAG, "frequency build failed", it) }.getOrNull()
     }
 
     private fun envelope(cmd: VibrationCommand.Envelope): VibrationEffect? {
@@ -79,7 +153,20 @@ class HapticOutput(context: Context, private val report: VibratorReport) {
         "${e.javaClass.simpleName}: ${e.message}"
     }
 
-    fun stop() = vibrator.cancel()
+    fun stop() {
+        vibrator.cancel()
+        if (Build.VERSION.SDK_INT >= 31 && (report.vibratorIds?.size ?: 0) >= 2) runCatching { manager?.cancel() }
+    }
+
+    /** 진단 화면: 모터 하나만 울린다. */
+    fun playOn(vibratorId: Int, effect: VibrationEffect): String? {
+        if (Build.VERSION.SDK_INT < 33) return "API 33 미만"
+        if (!AppSettings.current.enabled) return null
+        return runCatching {
+            manager!!.vibrate(CombinedVibration.startParallel().addVibrator(vibratorId, effect).combine(), vibrationAttributes())
+            null
+        }.getOrElse { "${it.javaClass.simpleName}: ${it.message}" }
+    }
 
     companion object {
         private const val TAG = "SoundAliveHaptics"

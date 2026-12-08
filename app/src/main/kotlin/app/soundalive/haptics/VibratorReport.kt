@@ -37,6 +37,8 @@ data class VibratorReport(
     val touchFeedbackEnabled: Boolean?,
     /** 읽다가 실패한 항목(실기기에서 처음 도는 API 36 경로 등). 앱이 죽지 않고 화면에 보여 준다. */
     val probeErrors: List<String> = emptyList(),
+    /** 모터가 여럿일 때 모터별 세기 제어·공진 주파수 */
+    val motorDetails: List<String> = emptyList(),
 ) {
     data class FrequencyInfo(
         val minHz: Float,
@@ -44,6 +46,9 @@ data class VibratorReport(
         val maxAccelerationGs: Float,
         /** (Hz, G) 몇 개를 고른 표본 */
         val samples: List<Pair<Float, Float>>,
+        /** 최대 가속도의 30% 이상을 낼 수 있는 범위(음높이 → 주파수에 쓴다). 못 구하면 전체 범위. */
+        val usableMinHz: Float = minHz,
+        val usableMaxHz: Float = maxHz,
     )
 
     fun toText(screen: String? = null): String = buildString {
@@ -53,7 +58,8 @@ data class VibratorReport(
         screen?.let { appendLine("화면: $it") }
         appendLine("진동 모터 있음: $hasVibrator")
         appendLine("세기(진폭) 제어: $hasAmplitudeControl")
-        appendLine("모터 ID: ${vibratorIds?.joinToString() ?: "확인 불가(API 31 미만)"}")
+        appendLine("모터 수: ${vibratorIds?.size?.toString() ?: "확인 불가(API 31 미만)"} (ID: ${vibratorIds?.joinToString() ?: "-"})")
+        motorDetails.forEach { appendLine("  $it") }
         appendLine("공진 주파수: ${fmtHz(resonantFrequencyHz, 34)}")
         appendLine("Q 값: ${fmtNum(qFactor, 34)}")
         appendLine("엔벨로프 효과: ${if (sdkInt >= 36) envelopeSupported.toString() else "API 36 미만이라 없음"}")
@@ -61,7 +67,7 @@ data class VibratorReport(
             appendLine("  제어점 최대 ${envelopeMaxSize}개, 제어점 간격 ${envelopeMinControlPointMs}~${envelopeMaxControlPointMs}ms, 최대 길이 ${envelopeMaxDurationMs}ms")
         }
         if (frequency != null) {
-            appendLine("주파수 제어: %.0f~%.0f Hz, 최대 가속도 %.2f G".format(frequency.minHz, frequency.maxHz, frequency.maxAccelerationGs))
+            appendLine("주파수 제어: %.0f~%.0f Hz, 최대 가속도 %.2f G, 쓸 범위 %.0f~%.0f Hz".format(frequency.minHz, frequency.maxHz, frequency.maxAccelerationGs, frequency.usableMinHz, frequency.usableMaxHz))
             frequency.samples.forEach { (hz, g) -> appendLine("  %.0f Hz → %.2f G".format(hz, g)) }
         } else {
             appendLine("주파수 제어: ${if (sdkInt >= 36) "없음(getFrequencyProfile()이 null)" else "API 36 미만이라 확인 불가"}")
@@ -100,6 +106,14 @@ data class VibratorReport(
             val v = vibrator(context)
             val sdk = Build.VERSION.SDK_INT
             val ids = if (Build.VERSION.SDK_INT >= 31) context.getSystemService(VibratorManager::class.java).vibratorIds.toList() else null
+            val details = if (Build.VERSION.SDK_INT >= 31 && ids != null && ids.size >= 2) runCatching {
+                val vm = context.getSystemService(VibratorManager::class.java)
+                ids.map { id ->
+                    val m = vm.getVibrator(id)
+                    val res = if (Build.VERSION.SDK_INT >= 34) m.resonantFrequency.let { if (it.isNaN()) "?" else "%.0fHz".format(it) } else "-"
+                    "모터 $id: 세기 제어 ${m.hasAmplitudeControl()}, 공진 $res"
+                }
+            }.getOrDefault(emptyList()) else emptyList()
 
             var envSupported = false
             var envMaxSize: Int? = null
@@ -119,7 +133,12 @@ data class VibratorReport(
                     val arr = p.frequenciesOutputAcceleration
                     val all = (0 until arr.size()).map { arr.keyAt(it).toFloat() to arr.valueAt(it) }
                     val step = maxOf(1, all.size / 12)
-                    freq = FrequencyInfo(p.minFrequencyHz, p.maxFrequencyHz, p.maxOutputAccelerationGs, all.filterIndexed { i, _ -> i % step == 0 })
+                    val usable = runCatching { p.getFrequencyRange(p.maxOutputAccelerationGs * 0.3f) }.getOrNull()
+                    freq = FrequencyInfo(
+                        p.minFrequencyHz, p.maxFrequencyHz, p.maxOutputAccelerationGs, all.filterIndexed { i, _ -> i % step == 0 },
+                        usableMinHz = usable?.lower ?: p.minFrequencyHz,
+                        usableMaxHz = usable?.upper ?: p.maxFrequencyHz,
+                    )
                 }
             } catch (e: Exception) {
                 errors += "엔벨로프·주파수 정보: ${e.javaClass.simpleName}: ${e.message}"
@@ -186,6 +205,7 @@ data class VibratorReport(
                 hapticGeneratorAvailable = if (Build.VERSION.SDK_INT >= 31) HapticGenerator.isAvailable() else null,
                 touchFeedbackEnabled = touch,
                 probeErrors = errors,
+                motorDetails = details,
             )
         }
     }

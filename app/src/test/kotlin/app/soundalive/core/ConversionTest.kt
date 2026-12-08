@@ -124,7 +124,8 @@ class ConversionTest {
 
     @Test
     fun engineIsContinuousButHasNoRepeatedHits() {
-        val steps = HapticPipeline(sr, HapticMode.AMPLITUDE).processAll(TestSound.ENGINE.synthesize(sr))
+        // 음악 감상처럼 크기 그대로 반응하는 설정(효과음 위주 끔)
+        val steps = HapticPipeline(sr, HapticMode.AMPLITUDE, HapticSettings(effectsOnly = false)).processAll(TestSound.ENGINE.synthesize(sr))
         val mid = steps.subList(40, 200)
         assertTrue(mean(mid.map { it.frame.amplitude }) > 0.3f)
         assertTrue(steps.count { it.frame.hit } <= 1)
@@ -143,12 +144,13 @@ class ConversionTest {
 
     @Test
     fun waveformChunksAreShortAndHoldTheLastValue() {
-        val p = HapticPipeline(sr, HapticMode.AMPLITUDE, chunkFrames = 3)
+        val p = HapticPipeline(sr, HapticMode.AMPLITUDE, HapticSettings(effectsOnly = false), chunkFrames = 3)
         val ws = p.processAll(TestSound.ENGINE.synthesize(sr)).mapNotNull { it.command as? VibrationCommand.Waveform }
         assertTrue(ws.isNotEmpty())
         ws.forEach { w ->
             assertEquals(w.timingsMs.size, w.amplitudes.size)
-            assertTrue(w.timingsMs.size <= 3)
+            // 구간 3개(높은 소리면 구간마다 5ms 두 토막) + 유지 구간 하나
+            assertTrue(w.timingsMs.size <= 3 * 2 + 1)
             assertTrue(w.totalMs <= 3 * 10 + 30)
         }
     }
