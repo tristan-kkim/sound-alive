@@ -35,12 +35,14 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
     val play: (() -> android.os.VibrationEffect) -> Unit = { build -> lastError = output.tryPlay(build) }
     val conf = LocalConfiguration.current
     val screen = "${conf.screenWidthDp}×${conf.screenHeightDp}dp (${if (wide) "넓은 화면: 두 단" else "좁은 화면: 한 단"})"
-    val text = report.toText(screen)
+    val appVersion = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?" }
+    val text = "앱 버전: $appVersion\n" + report.toText(screen)
 
     AdaptiveColumns(
         wide,
         left = {
             Section("기기") {
+                KeyValue("앱 버전", appVersion)
                 KeyValue("기종", "${report.manufacturer} ${report.model}")
                 KeyValue("기기 코드", report.device)
                 KeyValue("Android", "${report.androidRelease} (API ${report.sdkInt})")
