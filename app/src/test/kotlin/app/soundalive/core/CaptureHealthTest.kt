@@ -4,36 +4,41 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CaptureHealthTest {
-    private fun run(h: CaptureHealth, ms: Int, peak: Float, other: Boolean): CaptureStatus {
-        var s = CaptureStatus.STARTING
-        repeat(ms / 10) { s = h.update(peak, other) }
-        return s
-    }
-
     @Test
     fun signalMeansReceiving() {
-        assertEquals(CaptureStatus.RECEIVING, run(CaptureHealth(), 100, 0.2f, true))
+        val h = CaptureHealth(silenceMs = 2000)
+        h.start(0)
+        h.onFrame(100, 0.2f)
+        assertEquals(CaptureStatus.RECEIVING, h.status(150, otherPlaybackActive = true))
     }
 
     @Test
     fun silenceWhileOtherAppPlaysIsLikelyBlocked() {
         val h = CaptureHealth(silenceMs = 2000)
-        assertEquals(CaptureStatus.STARTING, run(h, 1000, 0f, true))
-        assertEquals(CaptureStatus.LIKELY_BLOCKED, run(h, 1500, 0f, true))
+        h.start(0)
+        for (t in 0L..3000L step 10) h.onFrame(t, 0f)
+        assertEquals(CaptureStatus.STARTING, h.status(1000, true))
+        assertEquals(CaptureStatus.LIKELY_BLOCKED, h.status(3000, true))
     }
 
     @Test
-    fun silenceWithNoPlaybackIsQuiet() {
-        assertEquals(CaptureStatus.QUIET, run(CaptureHealth(silenceMs = 2000), 3000, 0f, false))
-    }
-
-    @Test
-    fun shortGapsDoNotTriggerBlocked() {
+    fun noFramesAtAllStillResolves() {
+        // 재생하는 앱이 없으면 표본이 오지 않을 수 있다: 시간만 지나도 판단이 나와야 한다
         val h = CaptureHealth(silenceMs = 2000)
-        run(h, 3000, 0.1f, true)
-        assertEquals(CaptureStatus.RECEIVING, run(h, 500, 0f, true))
-        // 신호가 다시 들어오면 즉시 복구
-        run(h, 3000, 0f, true)
-        assertEquals(CaptureStatus.RECEIVING, h.update(0.05f, true))
+        h.start(0)
+        assertEquals(CaptureStatus.QUIET, h.status(5000, false))
+        assertEquals(CaptureStatus.LIKELY_BLOCKED, h.status(5000, true))
+    }
+
+    @Test
+    fun shortGapsDoNotTriggerBlockedAndSignalRecovers() {
+        val h = CaptureHealth(silenceMs = 2000)
+        h.start(0)
+        h.onFrame(3000, 0.1f)
+        h.onFrame(3500, 0f)
+        assertEquals(CaptureStatus.RECEIVING, h.status(3500, true))
+        assertEquals(CaptureStatus.LIKELY_BLOCKED, h.status(6000, true))
+        h.onFrame(6010, 0.05f)
+        assertEquals(CaptureStatus.RECEIVING, h.status(6010, true))
     }
 }

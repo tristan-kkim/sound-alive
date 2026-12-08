@@ -41,10 +41,10 @@ class TestSoundPlayer(private val context: Context) {
     @Volatile private var thread: Thread? = null
     @Volatile private var stopRequested = false
 
-    fun play(sound: TestSound, muteAudio: Boolean, engine: Engine) {
+    fun play(sound: TestSound, muteAudio: Boolean, engine: Engine, blockCapture: Boolean = false) {
         stop()
         stopRequested = false
-        val t = Thread({ run(sound, muteAudio, engine) }, "test-sound")
+        val t = Thread({ run(sound, muteAudio, engine, blockCapture) }, "test-sound")
         thread = t
         t.start()
     }
@@ -55,7 +55,7 @@ class TestSoundPlayer(private val context: Context) {
         thread = null
     }
 
-    private fun run(sound: TestSound, muteAudio: Boolean, engine: Engine) {
+    private fun run(sound: TestSound, muteAudio: Boolean, engine: Engine, blockCapture: Boolean) {
         val sr = SAMPLE_RATE
         val samples = sound.synthesize(sr)
         val report = VibratorReport.read(context)
@@ -79,6 +79,8 @@ class TestSoundPlayer(private val context: Context) {
             .setUsage(AudioAttributes.USAGE_GAME)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .apply { if (engine == Engine.HAPTIC_GENERATOR) setHapticChannelsMuted(false) }
+            // 막힘 감지 시험: 게임이 캡처를 막아 둔 경우와 같은 정책으로 재생한다.
+            .apply { if (blockCapture) setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE) }
             .build()
         val track = AudioTrack.Builder()
             .setAudioAttributes(attrs)
@@ -107,10 +109,15 @@ class TestSoundPlayer(private val context: Context) {
                     msg = "이 기기는 HapticGenerator를 지원하지 않습니다. 우리 변환으로 재생합니다"
                 }
             }
-            val useOurs = generator == null
+            // 실시간 캡처 중이면 이 소리도 캡처되어 서비스가 진동을 낸다. 두 곳이 같은 모터를 번갈아 덮어쓰지 않게
+            // 여기서는 진동을 내지 않는다(캡처 경로를 그대로 시험하는 셈이 된다).
+            val capturing = app.soundalive.capture.CaptureState.state.value.running
+            if (capturing && generator == null) msg = "실시간 캡처 중: 진동은 캡처 서비스가 냅니다(캡처 경로 시험)"
+            val useOurs = generator == null && !capturing
             _state.value = State(sound, if (useOurs) Engine.OURS else Engine.HAPTIC_GENERATOR, 0, 0f, msg)
             track.play()
             var next = 0
+            var lastUi = 0L
             val totalFrames = steps.size
             while (!stopRequested) {
                 val head = track.playbackHeadPosition
@@ -123,7 +130,12 @@ class TestSoundPlayer(private val context: Context) {
                     amp = s.frame.amplitude
                     if (useOurs) s.command?.let { output.execute(it) }
                 }
-                _state.value = _state.value.copy(positionFrame = frame, amplitude = amp)
+                // 화면 갱신은 약 30ms마다(2ms마다 하면 화면이 따라오지 못한다)
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                if (nowMs - lastUi >= 30) {
+                    lastUi = nowMs
+                    _state.value = _state.value.copy(positionFrame = frame, amplitude = amp)
+                }
                 if (done) break
                 Thread.sleep(2)
             }

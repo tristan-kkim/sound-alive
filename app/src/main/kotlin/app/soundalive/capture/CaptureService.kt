@@ -73,6 +73,35 @@ class CaptureService : Service() {
     @Volatile private var running = false
     private var thread: Thread? = null
     private var projection: MediaProjection? = null
+    @Volatile private var record: AudioRecord? = null
+
+    // 감시용: 캡처 스레드는 소리가 없으면 read()에서 멈춰 있을 수 있으므로, 상태 판단 일부는 메인 스레드 타이머가 한다.
+    private val health = CaptureHealth()
+    @Volatile private var otherPlaying = false
+    @Volatile private var usages: List<String> = emptyList()
+    @Volatile private var cmdTotal = 0L
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!running) return
+            val audio = getSystemService(AudioManager::class.java)
+            val configs = runCatching { audio.activePlaybackConfigurations }.getOrDefault(emptyList())
+            usages = configs.map { usageName(it.audioAttributes.usage) }.distinct()
+            otherPlaying = configs.isNotEmpty()
+            val now = SystemClock.elapsedRealtime()
+            val cur = CaptureState.mutable.value
+            val status = synchronized(health) { health.status(now, otherPlaying) }
+            CaptureState.mutable.value = if (status == CaptureStatus.RECEIVING) {
+                cur.copy(status = status, activeUsages = usages)
+            } else {
+                // 소리를 내는 앱이 없으면 캡처 쪽에 표본이 거의 오지 않아 화면 값이 갱신되지 않으므로 여기서 비운다.
+                cur.copy(status = status, level = 0f, bass = 0f, amplitude = 0f, activeUsages = usages, commandsPerSec = 0f)
+            }
+            val st = CaptureState.mutable.value
+            Log.d(TAG, "status=${st.status} level=%.2f bass=%.2f amp=%.2f cmds=%.0f/s total=$cmdTotal usages=$usages proc=%.2fms"
+                .format(st.level, st.bass, st.amplitude, st.commandsPerSec, st.processMs))
+            main.postDelayed(this, 1000)
+        }
+    }
     private val main = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -138,8 +167,11 @@ class CaptureService : Service() {
             return
         }
         running = true
+        this.record = record
+        synchronized(health) { health.start(SystemClock.elapsedRealtime()) }
         CaptureState.mutable.value = CaptureUiState(running = true, sampleRate = record.sampleRate)
         thread = Thread({ loop(record) }, "capture").also { it.start() }
+        main.postDelayed(watchdog, 1000)
     }
 
     private fun buildRecord(mp: MediaProjection): AudioRecord {
@@ -178,7 +210,6 @@ class CaptureService : Service() {
         val sr = record.sampleRate
         val report = VibratorReport.read(this)
         val output = HapticOutput(this, report)
-        val audio = getSystemService(AudioManager::class.java)
         var settings = AppSettings.current
         var mode = AppSettings.resolveMode(report)
         fun newPipeline() = HapticPipeline(
@@ -189,15 +220,11 @@ class CaptureService : Service() {
             minControlPointMs = report.envelopeMinControlPointMs ?: 10,
         ).apply { gainDb = settings.gainDb }
         var pipeline = newPipeline()
-        val health = CaptureHealth()
         // 10ms 분량(스테레오 16비트)씩 읽는다.
         val frameSamples = sr / 100
         val stereo = ShortArray(frameSamples * 2)
         val mono = FloatArray(frameSamples)
         var lastUi = 0L
-        var lastUsageCheck = 0L
-        var otherPlaying = false
-        var usages = emptyList<String>()
         var procNs = 0L
         var procCount = 0
         var cmdCount = 0
@@ -205,7 +232,6 @@ class CaptureService : Service() {
         var cmdRate = 0f
         var lastFeatures: app.soundalive.core.FrameFeatures? = null
         var lastAmp = 0f
-        var status = CaptureStatus.STARTING
 
         try {
             record.startRecording()
@@ -216,6 +242,7 @@ class CaptureService : Service() {
                     continue
                 }
                 val t0 = System.nanoTime()
+                val nowMs = SystemClock.elapsedRealtime()
                 // 설정이 바뀌면 변환기를 다시 만든다(세기 상한·끄기는 즉시 반영).
                 val now = AppSettings.current
                 if (now != settings) {
@@ -238,22 +265,17 @@ class CaptureService : Service() {
                 pipeline.process(mono, 0, frames) { step ->
                     lastFeatures = step.features
                     lastAmp = step.frame.amplitude
-                    status = health.update(step.features.peak, otherPlaying)
+                    synchronized(health) { health.onFrame(nowMs, step.features.peak) }
                     step.command?.let {
                         output.execute(it)
                         cmdCount++
+                        cmdTotal++
                     }
                 }
                 procNs += System.nanoTime() - t0
                 procCount++
 
                 val ms = SystemClock.elapsedRealtime()
-                if (ms - lastUsageCheck > 500) {
-                    lastUsageCheck = ms
-                    val configs = runCatching { audio.activePlaybackConfigurations }.getOrDefault(emptyList())
-                    usages = configs.map { usageName(it.audioAttributes.usage) }.distinct()
-                    otherPlaying = configs.isNotEmpty()
-                }
                 if (ms - cmdWindowStart >= 1000) {
                     cmdRate = cmdCount * 1000f / (ms - cmdWindowStart)
                     cmdCount = 0
@@ -264,7 +286,6 @@ class CaptureService : Service() {
                     val f = lastFeatures
                     CaptureState.mutable.value = CaptureState.mutable.value.copy(
                         running = true,
-                        status = status,
                         level = f?.loudness ?: 0f,
                         bass = f?.bass ?: 0f,
                         amplitude = lastAmp,
@@ -279,17 +300,23 @@ class CaptureService : Service() {
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "capture loop failed", e)
-            main.post { fail("캡처 중 오류: ${e.message}") }
+            if (running) {
+                Log.w(TAG, "capture loop failed", e)
+                main.post { fail("캡처 중 오류: ${e.message}") }
+            }
         } finally {
             output.stop()
             runCatching { record.stop() }
             record.release()
+            this.record = null
         }
     }
 
     private fun stopCapture(reason: String) {
         running = false
+        main.removeCallbacks(watchdog)
+        // read()에서 기다리는 중일 수 있으므로 녹음을 먼저 멈춰 풀어 준다.
+        runCatching { record?.stop() }
         thread?.join(500)
         thread = null
         val p = projection
@@ -303,6 +330,8 @@ class CaptureService : Service() {
     private fun fail(message: String) {
         Log.w(TAG, message)
         running = false
+        main.removeCallbacks(watchdog)
+        runCatching { record?.stop() }
         val p = projection
         projection = null
         p?.stop()

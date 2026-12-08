@@ -37,6 +37,7 @@ fun TestSoundScreen(report: VibratorReport, player: TestSoundPlayer, wide: Boole
     val capture by CaptureState.state.collectAsStateWithLifecycle()
     var mute by rememberSaveable { mutableStateOf(false) }
     var useGenerator by rememberSaveable { mutableStateOf(false) }
+    var blockCapture by rememberSaveable { mutableStateOf(false) }
     val generatorOk = Build.VERSION.SDK_INT >= 31 && report.hapticGeneratorAvailable == true
 
     AdaptiveColumns(
@@ -44,11 +45,11 @@ fun TestSoundScreen(report: VibratorReport, player: TestSoundPlayer, wide: Boole
         left = {
             Section("시험용 소리") {
                 Note("앱이 직접 합성한 소리입니다. 소리와 함께, 같은 소리를 변환한 진동이 납니다.")
-                if (capture.running) Note("실시간 캡처 중에는 시험 소리도 캡처되어 진동이 겹칠 수 있습니다.")
+                if (capture.running) Note("실시간 캡처 중에는 시험 소리를 캡처 서비스가 받아서 진동으로 바꿉니다(캡처 경로 시험).")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TestSound.entries.forEach { s ->
                         Button(onClick = {
-                            player.play(s, mute, if (useGenerator) TestSoundPlayer.Engine.HAPTIC_GENERATOR else TestSoundPlayer.Engine.OURS)
+                            player.play(s, mute, if (useGenerator) TestSoundPlayer.Engine.HAPTIC_GENERATOR else TestSoundPlayer.Engine.OURS, blockCapture)
                         }) { Text(s.label) }
                     }
                 }
@@ -72,6 +73,11 @@ fun TestSoundScreen(report: VibratorReport, player: TestSoundPlayer, wide: Boole
                     Text("HapticGenerator로 비교", Modifier.weight(1f))
                     Switch(checked = useGenerator && generatorOk, enabled = generatorOk, onCheckedChange = { useGenerator = it })
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("캡처를 막고 재생(막힘 알림 시험)", Modifier.weight(1f))
+                    Switch(checked = blockCapture, onCheckedChange = { blockCapture = it })
+                }
+                Note("켜면 게임이 캡처를 막아 둔 것과 같은 정책(ALLOW_CAPTURE_BY_NONE)으로 재생합니다. 실시간 캡처를 켠 채 재생하면 캡처 화면에 '캡처가 막힌 것 같음'이 떠야 합니다.")
                 if (!generatorOk) Note("이 기기는 HapticGenerator를 지원하지 않습니다(API 31+, 오디오 결합 햅틱 필요).")
             }
             ConversionSettings(report)

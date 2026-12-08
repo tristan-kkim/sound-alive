@@ -21,29 +21,33 @@ enum class CaptureStatus {
     LIKELY_BLOCKED,
 }
 
-class CaptureHealth(private val frameMs: Int = 10, private val silenceMs: Int = 2500) {
-    private var silentMs = 0
-    private var seenMs = 0
+/**
+ * 시계 기준으로 판단한다. 소리를 내는 앱이 없을 때 캡처 쪽에는 표본이 아주 드문드문 오거나 아예 오지 않아서,
+ * 받은 표본 수로 시간을 세면 판단이 끝없이 미뤄진다(에뮬레이터에서 확인).
+ */
+class CaptureHealth(private val silenceMs: Long = 2500) {
+    private var startedAt = -1L
+    private var lastSignalAt = -1L
 
-    /**
-     * @param peak 이번 구간 표본 절댓값 최대
-     * @param otherPlaybackActive 다른 앱의 재생이 있는가(캡처 가능한 용도인지와 무관하게)
-     */
-    fun update(peak: Float, otherPlaybackActive: Boolean): CaptureStatus {
-        seenMs += frameMs
-        if (peak > DIGITAL_SILENCE) {
-            silentMs = 0
-            return CaptureStatus.RECEIVING
-        }
-        silentMs += frameMs
-        if (seenMs < silenceMs) return CaptureStatus.STARTING
-        if (silentMs < silenceMs) return CaptureStatus.RECEIVING
-        return if (otherPlaybackActive) CaptureStatus.LIKELY_BLOCKED else CaptureStatus.QUIET
+    fun start(nowMs: Long) {
+        startedAt = nowMs
+        lastSignalAt = -1L
     }
 
-    fun reset() {
-        silentMs = 0
-        seenMs = 0
+    /** 받은 구간마다 부른다. */
+    fun onFrame(nowMs: Long, peak: Float) {
+        if (startedAt < 0) startedAt = nowMs
+        if (peak > DIGITAL_SILENCE) lastSignalAt = nowMs
+    }
+
+    /**
+     * @param otherPlaybackActive 다른 앱의 재생이 있는가(캡처 가능한 용도인지와 무관하게)
+     */
+    fun status(nowMs: Long, otherPlaybackActive: Boolean): CaptureStatus {
+        if (startedAt < 0) return CaptureStatus.STARTING
+        if (lastSignalAt >= 0 && nowMs - lastSignalAt < silenceMs) return CaptureStatus.RECEIVING
+        if (nowMs - startedAt < silenceMs) return CaptureStatus.STARTING
+        return if (otherPlaybackActive) CaptureStatus.LIKELY_BLOCKED else CaptureStatus.QUIET
     }
 
     companion object {
