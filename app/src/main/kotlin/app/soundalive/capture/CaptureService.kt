@@ -73,6 +73,8 @@ data class CaptureUiState(
     val outputLevel: Float = 0f,
     /** 최근 primitive 기록(최대 12개, 새 것이 앞) */
     val recentHits: List<String> = emptyList(),
+    /** 엔진 층이 지금 소리를 거친 소리(엔진·배기음)로 보는 정도(0..1). 대역 분담 방식에서만 */
+    val engineLike: Float = 0f,
     /** 기기 햅틱 엔진 방식이 켜졌는지, 못 켰으면 이유 */
     val engineActive: Boolean = false,
     val engineNote: String? = null,
@@ -395,6 +397,7 @@ class CaptureService : Service() {
                         outputKind = if (engine != null) "기기 햅틱 엔진" else if (ms - lastKindAt < 300) lastKind else "",
                         outputLevel = if (engine != null) 0f else if (lastKind == "세기 파형") lastAmp else lastLevel,
                         recentHits = hits.toList(),
+                        engineLike = pipeline.bandPlanner?.rumbleRoughness ?: 0f,
                         engineActive = engine != null,
                         engineNote = engineNote,
                         amplitude = lastAmp,
