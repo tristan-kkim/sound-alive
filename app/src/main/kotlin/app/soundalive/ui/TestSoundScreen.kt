@@ -109,6 +109,8 @@ fun ConversionSettings(report: VibratorReport) {
             LabeledSlider("음악 거르기 ${"%.0f".format(s.effectsThresholdDb)} dB", s.effectsThresholdDb, 1f..15f) { v -> AppSettings.update { it.copy(effectsThresholdDb = v) } }
             Note("계속 깔리는 소리(배경음악, 긴 환경음)는 0.5초쯤 지나면 줄어들고, 그 위로 갑자기 솟는 소리에 반응합니다. 값을 올리면 음악에 덜 반응하지만 작은 효과음도 놓칩니다. 음악 속 북소리처럼 순간적인 소리는 완전히 거르지 못합니다.")
         }
+        LabeledSlider("엔진·배기음 감도 ${(s.rumble * 100).roundToInt()}%", s.rumble, 0f..2f) { v -> AppSettings.update { it.copy(rumble = v) } }
+        Note("대역 분담 방식에서 계속 이어지는 낮은 소리(엔진, 배기음)를 따라갑니다. 엔진이 커지면 세지고, 폭발 하나하나의 출렁임을 2배로 넓혀 떨림이 느껴지게 합니다. 효과음 위주에서도 거친 소리(배기음처럼 크기가 빠르게 출렁이는 소리)는 통과하고, 매끈한 배경음악은 걸러집니다. 0%면 끕니다.")
         ToggleRow("음높이에 따라 질감 바꾸기", s.pitchTexture) { v -> AppSettings.update { it.copy(pitchTexture = v) } }
         Note("낮은 소리는 매끈하게, 중간은 출렁이게, 높은 소리는 잘게 떨리게. 엔벨로프·주파수 방식에서는 날카로움·주파수도 높아집니다.")
         ToggleRow("좌우 방향 패턴", s.spatial) { v -> AppSettings.update { it.copy(spatial = v) } }

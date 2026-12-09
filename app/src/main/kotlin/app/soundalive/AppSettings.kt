@@ -47,6 +47,8 @@ data class UserSettings(
     val overlay: Boolean = false,
     /** 기기 햅틱 엔진 방식에서 다시 내보내는 소리 크기(0..0.5). 작을수록 이중으로 들리는 소리가 작다. */
     val engineVolume: Float = 0.1f,
+    /** 엔진·지속 저음 감도(0..2). 대역 분담 방식에서 엔진·배기음의 크기 변화와 떨림을 옮기는 정도 */
+    val rumble: Float = 1f,
 ) {
     fun hapticSettings() = HapticSettings(
         intensity = if (enabled) intensity else 0f,
@@ -55,6 +57,7 @@ data class UserSettings(
         effectsOnly = effectsOnly,
         pitchTexture = pitchTexture,
         spatial = spatial,
+        rumble = rumble,
     )
 }
 
@@ -88,6 +91,7 @@ object AppSettings {
             swapMotors = p.getBoolean("swapMotors", false),
             overlay = p.getBoolean("overlay", false),
             engineVolume = p.getFloat("engineVolume", 0.1f).coerceIn(0f, 0.5f),
+            rumble = p.getFloat("rumble", 1f).coerceIn(0f, 2f),
         )
     }
 
@@ -110,6 +114,7 @@ object AppSettings {
             ?.putBoolean("swapMotors", s.swapMotors)
             ?.putBoolean("overlay", s.overlay)
             ?.putFloat("engineVolume", s.engineVolume)
+            ?.putFloat("rumble", s.rumble)
             ?.apply()
     }
 
@@ -132,7 +137,7 @@ object AppSettings {
     }
 
     /** 게임용: 효과음 위주, 대역 분담 */
-    fun applyGamePreset() = update { it.copy(mode = ModeChoice.BANDS, effectsOnly = true, effectsThresholdDb = 5f, enabled = true) }
+    fun applyGamePreset() = update { it.copy(mode = ModeChoice.BANDS, effectsOnly = true, effectsThresholdDb = 5f, rumble = it.rumble.coerceAtLeast(1f), enabled = true) }
 
     /** 음악용: 계속 깔리는 소리에도 반응, 대역 분담 */
     fun applyMusicPreset() = update { it.copy(mode = ModeChoice.BANDS, effectsOnly = false, enabled = true) }
