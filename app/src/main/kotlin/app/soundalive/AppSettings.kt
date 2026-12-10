@@ -49,6 +49,14 @@ data class UserSettings(
     val engineVolume: Float = 0.1f,
     /** 엔진·지속 저음 감도(0..2). 대역 분담 방식에서 엔진·배기음의 크기 변화와 떨림을 옮기는 정도 */
     val rumble: Float = 1f,
+    /** 세기 곡선: true면 체감 곡선(바닥값 + dB 고르게), false면 0.3.0의 dB 1:1 */
+    val perceptualCurve: Boolean = true,
+    /** 최저 세기(바닥값, 0..0.6) */
+    val floor: Float = 0.25f,
+    /** 세기 차이 강조(0.5..3) */
+    val contrast: Float = 1f,
+    /** 타격 뒤 쉬는 시간(ms) */
+    val hitGapMs: Int = 30,
 ) {
     fun hapticSettings() = HapticSettings(
         intensity = if (enabled) intensity else 0f,
@@ -58,6 +66,11 @@ data class UserSettings(
         pitchTexture = pitchTexture,
         spatial = spatial,
         rumble = rumble,
+        curve = app.soundalive.core.IntensityCurve(
+            if (perceptualCurve) app.soundalive.core.IntensityCurve.Kind.PERCEPTUAL else app.soundalive.core.IntensityCurve.Kind.LINEAR_DB,
+            floor, contrast,
+        ),
+        hitGapMs = hitGapMs,
     )
 }
 
@@ -92,6 +105,10 @@ object AppSettings {
             overlay = p.getBoolean("overlay", false),
             engineVolume = p.getFloat("engineVolume", 0.1f).coerceIn(0f, 0.5f),
             rumble = p.getFloat("rumble", 1f).coerceIn(0f, 2f),
+            perceptualCurve = p.getBoolean("perceptualCurve", true),
+            floor = p.getFloat("floor", 0.25f).coerceIn(0f, 0.6f),
+            contrast = p.getFloat("contrast", 1f).coerceIn(0.5f, 3f),
+            hitGapMs = p.getInt("hitGapMs", 30).coerceIn(0, 200),
         )
     }
 
@@ -115,6 +132,10 @@ object AppSettings {
             ?.putBoolean("overlay", s.overlay)
             ?.putFloat("engineVolume", s.engineVolume)
             ?.putFloat("rumble", s.rumble)
+            ?.putBoolean("perceptualCurve", s.perceptualCurve)
+            ?.putFloat("floor", s.floor)
+            ?.putFloat("contrast", s.contrast)
+            ?.putInt("hitGapMs", s.hitGapMs)
             ?.apply()
     }
 

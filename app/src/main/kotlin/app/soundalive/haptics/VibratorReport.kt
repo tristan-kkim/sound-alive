@@ -95,6 +95,22 @@ data class VibratorReport(
     }
 
     companion object {
+        /**
+         * 시스템 진동 세기 설정(AOSP 키). 이 앱의 진동은 용도 MEDIA라 '미디어' 세기가 곱해진다.
+         * 숨은 키라 제조사·버전에 따라 읽히지 않을 수 있다. 0 = 끔, 1 = 약, 2 = 중, 3 = 강.
+         */
+        fun systemIntensities(context: Context): List<Pair<String, String>> = listOf(
+            "media_vibration_intensity" to "시스템 진동 세기: 미디어",
+            "haptic_feedback_intensity" to "시스템 진동 세기: 터치",
+        ).map { (key, label) ->
+            val v = runCatching { android.provider.Settings.System.getInt(context.contentResolver, key) }.getOrNull()
+            label to when (v) {
+                null -> "읽을 수 없음(기기 설정에서 확인)"
+                0 -> "0 (끔)"; 1 -> "1 (약)"; 2 -> "2 (중)"; 3 -> "3 (강)"
+                else -> v.toString()
+            }
+        }
+
         fun vibrator(context: Context): Vibrator =
             if (Build.VERSION.SDK_INT >= 31) {
                 context.getSystemService(VibratorManager::class.java).defaultVibrator

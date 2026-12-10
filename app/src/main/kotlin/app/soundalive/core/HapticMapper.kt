@@ -35,9 +35,15 @@ data class HapticSettings(
      * 진동 세기로 옮기는 정도. 0이면 끈다. 효과음 위주여도 이 층은 남는다(거친 소리만).
      */
     val rumble: Float = 1.0f,
+    /** 대역 분담 방식의 소리 크기 → 세기 곡선(0.4.0). */
+    val curve: IntensityCurve = IntensityCurve(),
+    /** 대역 분담 방식: 타격(primitive)이 끝난 뒤 세기 파형을 쉬는 시간(ms). 타격이 이어지는 진동에 묻히지 않게 */
+    val hitGapMs: Int = 30,
 ) {
     fun sanitized() = copy(
         rumble = rumble.coerceIn(0f, 2f),
+        curve = curve.sanitized(),
+        hitGapMs = hitGapMs.coerceIn(0, 200),
         intensity = intensity.coerceIn(0f, 1f),
         bassWeight = bassWeight.coerceIn(0f, 2f),
         transientWeight = transientWeight.coerceIn(0f, 2f),

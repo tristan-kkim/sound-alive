@@ -75,6 +75,7 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
                 KeyValue("기본 효과", report.primitives?.entries?.joinToString { "${it.key} ${if (it.value) "O" else "X"}" } ?: "API 30 미만")
                 KeyValue("미리 정의된 효과", report.effects?.entries?.joinToString { "${it.key} ${it.value}" } ?: "-")
                 KeyValue("HapticGenerator", report.hapticGeneratorAvailable?.let { if (it) "됨" else "안 됨" } ?: "API 31 미만")
+                app.soundalive.haptics.VibratorReport.systemIntensities(context).forEach { (k, v) -> KeyValue(k, v) }
                 KeyValue("터치 진동 설정", report.touchFeedbackEnabled?.let { if (it) "켜짐" else "꺼짐" } ?: "알 수 없음")
                 report.probeErrors.forEach { Text("읽기 오류: $it", color = MaterialTheme.colorScheme.error) }
             }
@@ -98,6 +99,36 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
                     Text(it, color = MaterialTheme.colorScheme.error)
                     Note("이 기기에서 이 진동을 만들 수 없었습니다. 이 문장을 기록에 남겨 주세요.")
                 }
+            }
+            Section("체감 시험 패턴") {
+                Note("변환을 거치지 않고 모터에 바로 넣는 패턴입니다(세기 상한은 곱합니다). 패턴은 두 번 반복합니다.")
+                Note("여기서도 약·중·강이 구분되지 않으면 기기 쪽 한계입니다(모터, 또는 설정 > 소리 및 진동 > 진동 세기의 '미디어' 값). 여기서는 구분되는데 게임·음악에서 일률적이면 변환 쪽 문제입니다.")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { play { TestVibrations.steps(listOf(0.3f, 0.6f, 1f)) } }) { Text("약·중·강(세기 파형)") }
+                    OutlinedButton(onClick = { play { TestVibrations.steps(listOf(0.1f, 0.2f, 0.3f)) } }) { Text("아주 약하게 10·20·30%") }
+                    OutlinedButton(onClick = { play { TestVibrations.ramp() } }) { Text("0→100% 천천히(4초)") }
+                }
+                if (Build.VERSION.SDK_INT >= 31 && report.primitives != null) {
+                    val ok = report.primitives.filterValues { it }.keys
+                    val thud = VibrationEffect.Composition.PRIMITIVE_THUD
+                    val click = VibrationEffect.Composition.PRIMITIVE_CLICK
+                    val tick = VibrationEffect.Composition.PRIMITIVE_TICK
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if ("THUD" in ok) Button(onClick = { play { TestVibrations.primitiveSteps(thud, listOf(0.3f, 0.6f, 1f)) } }) { Text("THUD 약·중·강") }
+                        if ("CLICK" in ok) OutlinedButton(onClick = { play { TestVibrations.primitiveSteps(click, listOf(0.3f, 0.6f, 1f)) } }) { Text("CLICK 약·중·강") }
+                        val alt = listOf("THUD" to thud, "CLICK" to click, "TICK" to tick).filter { it.first in ok }.map { it.second }
+                        if (alt.size >= 2) Button(onClick = { play { TestVibrations.alternate(alt) } }) { Text("THUD·CLICK·TICK 번갈아") }
+                        if ("CLICK" in ok) OutlinedButton(onClick = { play { TestVibrations.spacing(click) } }) { Text("간격 줄이기 300→20ms") }
+                    }
+                    Note("간격 줄이기: CLICK을 300·150·80·40·20ms 간격으로 세 번씩. 따로 느껴지는 가장 짧은 간격을 알려 주세요. 그보다 촘촘한 타격은 이어진 진동처럼 뭉칩니다.")
+                }
+                val settings = app.soundalive.AppSettings.current.hapticSettings().curve
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { play { TestVibrations.curveSteps(app.soundalive.core.IntensityCurve(app.soundalive.core.IntensityCurve.Kind.LINEAR_DB)) } }) { Text("-20·-10·0dB: 0.3.0 곡선") }
+                    Button(onClick = { play { TestVibrations.curveSteps(settings) } }) { Text("-20·-10·0dB: 지금 곡선") }
+                }
+                Note("같은 세 소리 크기(-20, -10, 0dB)를 0.3.0의 dB 1:1 곡선과 지금 설정한 곡선으로 낸 것입니다. 지금 곡선: " +
+                    listOf(-20f, -10f, 0f).joinToString(" · ") { "${(settings.map(it) * 100).toInt()}%" } + ", 0.3.0: 10% · 32% · 100%")
             }
             Section("세기별 시험 진동") {
                 Note("모든 시험 진동은 위의 세기 상한을 곱해서 냅니다. 100%가 모터의 정상 최대입니다.")

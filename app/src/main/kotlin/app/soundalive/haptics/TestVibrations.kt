@@ -70,6 +70,58 @@ object TestVibrations {
             .build()
     }
 
+    // ---- 체감 시험 패턴(0.4.0) ----
+    // 변환을 거치지 않고 모터에 바로 넣는 값이다. 여기서도 차이가 안 느껴지면 기기(모터·시스템 진동 세기 설정) 한계,
+    // 여기서는 느껴지는데 앱 변환에서 안 느껴지면 변환 쪽 문제로 나눈다.
+
+    private fun amp255(level: Float) = (level.coerceIn(0f, 1f) * cap() * 255).roundToInt().coerceIn(1, 255)
+
+    /** 약·중·강 세기 파형: 각 [onMs] 켜고 [offMs] 쉬기, 두 번 반복 */
+    fun steps(levels: List<Float>, onMs: Long = 150, offMs: Long = 450, repeats: Int = 2): VibrationEffect {
+        val t = ArrayList<Long>(); val a = ArrayList<Int>()
+        t.add(0); a.add(0)
+        repeat(repeats) { levels.forEach { lv -> t.add(onMs); a.add(amp255(lv)); t.add(offMs); a.add(0) } }
+        return VibrationEffect.createWaveform(t.toLongArray(), a.toIntArray(), -1)
+    }
+
+    /** 0에서 100%까지 [ms] 동안 20단계로 올리기. 처음 느껴지는 지점이 모터의 하한이다 */
+    fun ramp(ms: Long = 4000): VibrationEffect {
+        val n = 20
+        val t = LongArray(n) { ms / n }
+        val a = IntArray(n) { amp255((it + 1) / n.toFloat()) }
+        return VibrationEffect.createWaveform(t, a, -1)
+    }
+
+    /** 같은 primitive를 약·중·강 scale로 [gapMs] 간격, 두 번 반복 */
+    @RequiresApi(30)
+    fun primitiveSteps(id: Int, levels: List<Float>, gapMs: Int = 450): VibrationEffect {
+        val c = VibrationEffect.startComposition()
+        var first = true
+        repeat(2) { levels.forEach { lv -> c.addPrimitive(id, (lv * cap()).coerceIn(0.01f, 1f), if (first) 0 else gapMs); first = false } }
+        return c.compose()
+    }
+
+    /** 여러 primitive를 번갈아(같은 세기) [gapMs] 간격, 두 번 반복 */
+    @RequiresApi(30)
+    fun alternate(ids: List<Int>, gapMs: Int = 450): VibrationEffect {
+        val c = VibrationEffect.startComposition()
+        var first = true
+        repeat(2) { ids.forEach { id -> c.addPrimitive(id, cap().coerceAtLeast(0.05f), if (first) 0 else gapMs); first = false } }
+        return c.compose()
+    }
+
+    /** 같은 primitive를 간격 300 → 150 → 80 → 40 → 20ms로 줄이며. 어디서부터 하나로 뭉치는지 본다 */
+    @RequiresApi(30)
+    fun spacing(id: Int): VibrationEffect {
+        val c = VibrationEffect.startComposition()
+        c.addPrimitive(id, cap().coerceAtLeast(0.05f), 0)
+        listOf(300, 150, 80, 40, 20).forEach { g -> repeat(3) { c.addPrimitive(id, cap().coerceAtLeast(0.05f), g) } }
+        return c.compose()
+    }
+
+    /** 소리 크기 0, -10, -20dB를 곡선으로 옮긴 세기(세기 파형). 0.3.0 곡선과 지금 곡선을 비교한다 */
+    fun curveSteps(curve: app.soundalive.core.IntensityCurve): VibrationEffect = steps(listOf(-20f, -10f, 0f).map { curve.map(it) })
+
     fun supportsFrequencyTests(r: VibratorReport) =
         Build.VERSION.SDK_INT >= 36 && r.envelopeSupported && r.frequency != null
 }

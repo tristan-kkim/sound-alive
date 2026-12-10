@@ -7,8 +7,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
@@ -75,6 +77,8 @@ data class CaptureUiState(
     val recentHits: List<String> = emptyList(),
     /** 엔진 층이 지금 소리를 거친 소리(엔진·배기음)로 보는 정도(0..1). 대역 분담 방식에서만 */
     val engineLike: Float = 0f,
+    /** 화면 꺼짐·켜짐·잠금 기록(새 것이 앞, 최대 8개). 화면이 꺼진 동안에도 캡처·진동이 이어졌는지 본다 */
+    val screenLog: List<String> = emptyList(),
     /** 기기 햅틱 엔진 방식이 켜졌는지, 못 켰으면 이유 */
     val engineActive: Boolean = false,
     val engineNote: String? = null,
@@ -106,6 +110,42 @@ class CaptureService : Service() {
     @Volatile private var cmdTotal = 0L
     @Volatile private var engineOn = false
     private var watchTicks = 0
+
+    // 화면 꺼짐 동안의 동작 기록. 캡처 스레드가 세고 메인 스레드가 읽는다.
+    @Volatile private var screenOffAt = -1L
+    @Volatile private var framesWhileOff = 0L
+    @Volatile private var cmdsWhileOff = 0L
+    @Volatile private var wasLocked = false
+    private val screenLog = ArrayDeque<String>()
+    private fun logScreen(text: String) {
+        val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.KOREA).format(java.util.Date())
+        val line = "$stamp $text"
+        Log.i(TAG, "screen: $line")
+        screenLog.addFirst(line)
+        while (screenLog.size > 8) screenLog.removeLast()
+        CaptureState.mutable.value = CaptureState.mutable.value.copy(screenLog = screenLog.toList())
+    }
+    private fun locked() = runCatching { getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked }.getOrDefault(false)
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    framesWhileOff = 0; cmdsWhileOff = 0
+                    screenOffAt = SystemClock.elapsedRealtime()
+                    logScreen("화면 꺼짐(잠금 ${if (locked()) "됨" else "아직 안 됨"}), 캡처 계속")
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    val off = screenOffAt
+                    screenOffAt = -1
+                    if (off >= 0) {
+                        val sec = (SystemClock.elapsedRealtime() - off) / 1000.0
+                        logScreen("화면 켜짐: 꺼진 %.0f초 동안 소리 구간 %d개 받음, 진동 명령 %d개 보냄".format(sec, framesWhileOff, cmdsWhileOff))
+                    } else logScreen("화면 켜짐")
+                }
+                Intent.ACTION_USER_PRESENT -> logScreen("잠금 풀림")
+            }
+        }
+    }
     private val watchdog = object : Runnable {
         override fun run() {
             if (!running) return
@@ -128,6 +168,10 @@ class CaptureService : Service() {
             Log.d(TAG, "status=${st.status} level=%.2f bass=%.2f fg=%.2f pitch=%.2f pan=%+.2f width=%.2f amp=%.2f cmds=%.0f/s total=$cmdTotal usages=$usages proc=%.2fms"
                 .format(st.level, st.bass, st.foreground, st.pitch, st.pan, st.width, st.amplitude, st.commandsPerSec, st.processMs))
             // 폴더블에서 화면이 꺼지지 않는다는 보고를 확인하기 위해 10초마다 화면 상태를 남긴다.
+ 
+            val nowLocked = locked()
+            if (nowLocked && !wasLocked) logScreen("잠김(Android는 화면이 잠기면 캡처를 끝낼 수 있음)")
+            wasLocked = nowLocked
             if (++watchTicks % 10 == 1) Log.i(TAG, "displays: " + DisplayInfo.describe(this@CaptureService).joinToString(" | "))
             main.postDelayed(this, 1000)
         }
@@ -201,9 +245,14 @@ class CaptureService : Service() {
         running = true
         this.record = record
         synchronized(health) { health.start(SystemClock.elapsedRealtime()) }
-        CaptureState.mutable.value = CaptureUiState(running = true, sampleRate = record.sampleRate, channels = record.channelCount, channelProbe = probe)
+        CaptureState.mutable.value = CaptureUiState(running = true, screenLog = emptyList(), sampleRate = record.sampleRate, channels = record.channelCount, channelProbe = probe)
         thread = Thread({ loop(record) }, "capture").also { it.start() }
         main.postDelayed(watchdog, 1000)
+        screenLog.clear(); wasLocked = locked()
+        ContextCompat.registerReceiver(this, screenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        receiverOn = true
     }
 
     private fun captureConfig(mp: MediaProjection) = AudioPlaybackCaptureConfiguration.Builder(mp)
@@ -352,12 +401,14 @@ class CaptureService : Service() {
                 pipeline.processStereo(stereoF, 0, frames) { step ->
                     lastFeatures = step.features
                     lastAmp = step.frame.amplitude
+                    if (screenOffAt >= 0) framesWhileOff++
                     synchronized(health) { health.onFrame(nowMs, step.features.peak) }
                     val c = step.command
                     if (engine == null && c != null) {
                         output.execute(c)
                         cmdCount++
                         cmdTotal++
+                        if (screenOffAt >= 0) cmdsWhileOff++
                         when (c) {
                             is VibrationCommand.Primitive -> {
                                 lastKind = output.lastPrimitive ?: c.kind.label; lastLevel = c.scale; lastKindAt = nowMs
@@ -426,7 +477,14 @@ class CaptureService : Service() {
         }
     }
 
+    private var receiverOn = false
+    private fun unregisterScreen() {
+        if (receiverOn) { runCatching { unregisterReceiver(screenReceiver) }; receiverOn = false }
+    }
+
     private fun stopCapture(reason: String) {
+        if (screenOffAt >= 0 || locked()) logScreen("캡처 끝남(화면 ${if (screenOffAt >= 0) "꺼진" else "잠긴"} 상태): $reason")
+        unregisterScreen()
         running = false
         main.removeCallbacks(watchdog)
         // read()에서 기다리는 중일 수 있으므로 녹음을 먼저 멈춰 풀어 준다.
@@ -449,6 +507,7 @@ class CaptureService : Service() {
         val p = projection
         projection = null
         p?.stop()
+        unregisterScreen()
         CaptureState.mutable.value = CaptureState.mutable.value.copy(running = false, error = message)
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         stopSelf()

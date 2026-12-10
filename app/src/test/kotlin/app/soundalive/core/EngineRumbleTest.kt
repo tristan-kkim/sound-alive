@@ -41,7 +41,7 @@ class EngineRumbleTest {
             """
             |# 엔진 층 측정(세기 상한 0.7, 게임용 = 효과음 위주)
             |
-            || 항목 | 엔진 층 끔(0.3.0과 같음) | 엔진 층 켬(0.4.0) |
+            || 항목 | 엔진 층 끔(0.3.0과 같음) | 엔진 층 켬(0.4.1, 체감 곡선) |
             ||---|---|---|
             || 엔진 가속 0.5~1.0초(공회전) 평균 세기 | %.2f | %.2f |
             || 엔진 가속 2.0~3.0초(고회전) 평균 세기 | %.2f | %.2f |
@@ -59,7 +59,8 @@ class EngineRumbleTest {
         assertTrue("before=${before.win(2.0, 3.0).mean()}", before.win(2.0, 3.0).mean() < 0.05f)
         assertTrue("idle=$idle", idle > 0.2f)
         assertTrue("idle=$idle rev=$rev", rev > idle * 1.15f)
-        assertTrue("burble=$burble", burble > 0.25f)
+        // 체감 곡선(0.4.1)은 바닥값 위에서 dB를 고르게 펼쳐 비율(변동계수)은 작아진다. 세기 폭으로는 ±0.1 정도
+        assertTrue("burble=$burble", burble > 0.18f)
         assertTrue("musicOnly=$musicOnly", musicOnly < 0.06f)
         assertTrue("smoothAllowed=$smoothAllowed", smoothAllowed > 0.1f)
     }

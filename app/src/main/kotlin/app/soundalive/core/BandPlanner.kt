@@ -92,7 +92,7 @@ class BandPlanner(
         if (primitive != null) {
             chunk.clear()
             val dur = primitiveDurationsMs[primitive.kind] ?: primitive.kind.defaultDurationMs
-            suppressUntil = frame + (dur + frameMs - 1) / frameMs
+            suppressUntil = frame + (dur + s.hitGapMs + frameMs - 1) / frameMs
             active = true
             lastSentAmp = -1
             return Out(HapticFrame(amplitude, 0f, true, primitive.scale), primitive)
@@ -204,11 +204,19 @@ class BandPlanner(
         rumbleRoughness = max(roughNow, rumbleRoughness - frameMs / ROUGH_HOLD_MS)
         if (s.rumble <= 0f || smooth < ABS_GATE_DB) return 0f
         val wobble = (smooth - rumbleShort).coerceIn(-RUMBLE_WOBBLE_MAX_DB, RUMBLE_WOBBLE_MAX_DB)
-        val relDb = RUMBLE_SLOW_EXPANSION * (rumbleShort - ref) + RUMBLE_EXPANSION * wobble
-        if (relDb <= -RANGE_DB) return 0f
-        var level = 10f.pow(relDb / 20f).coerceIn(0f, 1f) * RUMBLE_BASE * s.rumble.coerceAtMost(1f)
-        // 감도 100% 넘는 부분: 세기를 더하지 않고, 효과음 위주에서 매끈한 저음도 그만큼 통과시킨다
-        if (s.effectsOnly) level *= max(rumbleRoughness, (s.rumble - 1f).coerceIn(0f, 1f))
+        var relDb = RUMBLE_SLOW_EXPANSION * (rumbleShort - ref) + RUMBLE_EXPANSION * wobble
+        // 감도와 (효과음 위주일 때) 거친 정도는 dB로 깎는다. 체감 곡선의 바닥값이 약한 통과분을 부풀리지 않게.
+        // 감도 100% 넘는 부분은 세기를 더하지 않고, 효과음 위주에서 매끈한 저음도 그만큼 통과시킨다.
+        var weight = s.rumble.coerceAtMost(1f)
+        if (s.effectsOnly) {
+            val w = max(rumbleRoughness, (s.rumble - 1f).coerceIn(0f, 1f))
+            // 거친 정도가 낮으면(매끈한 배경음악) 통과시키지 않는다
+            if (w < ROUGH_GATE) return 0f
+            weight *= w
+        }
+        if (weight <= 0.01f) return 0f
+        relDb += 20f * log10(weight)
+        val level = s.curve.map(relDb) * RUMBLE_BASE
         // 손에 거의 안 느껴지는 세기는 보내지 않는다(배경음악이 조금 새어 vibrate()만 잦아지지 않게)
         return if (level < RUMBLE_MIN) 0f else level.coerceIn(0f, 1f)
     }
@@ -216,9 +224,7 @@ class BandPlanner(
     /** 대역 크기(dBFS)를 그 대역의 최근 최대 기준 진폭(0..1)으로. dB 차이를 그대로 옮긴다. */
     private fun gain(levelDb: Float, band: Int): Float {
         if (levelDb < ABS_GATE_DB) return 0f
-        val rel = levelDb - peak[band]
-        if (rel <= -RANGE_DB) return 0f
-        return 10f.pow(rel / 20f).coerceIn(0f, 1f)
+        return settings.curve.map(levelDb - peak[band])
     }
 
     fun reset() {
@@ -246,8 +252,8 @@ class BandPlanner(
         const val DOMINANCE_DB = 12f
         /** 엔진 층: 짧은 평균 시간(ms). 이보다 빠른 출렁임이 "떨림"이다 */
         const val RUMBLE_SHORT_MS = 120f
-        /** 엔진 층: 떨림을 넓히는 배수. 3dB 출렁이면 진동은 6dB 출렁인다 */
-        const val RUMBLE_EXPANSION = 2f
+        /** 엔진 층: 떨림을 넓히는 배수. 4dB 출렁이면 진동은 10dB 출렁인다 */
+        const val RUMBLE_EXPANSION = 2.5f
         /** 엔진 층: 느린 변화(가속·감속)를 넓히는 배수. 엔진이 4dB 커지면 진동은 6dB 커진다 */
         const val RUMBLE_SLOW_EXPANSION = 1.5f
         /** 엔진 층 기준: 최근 최대가 내려오는 속도, 그리고 기준의 아래 한계(dBFS, 감도 포함) */
@@ -262,6 +268,8 @@ class BandPlanner(
         const val RUMBLE_MIN = 0.06f
         /** 거친 정도 평균 시간과, 0(매끈함)·1(거침)로 보는 경계(20ms당 dB 변화) */
         const val ROUGH_MS = 300f
+        /** 효과음 위주에서 엔진 층을 통과시키기 시작하는 거친 정도 */
+        const val ROUGH_GATE = 0.35f
         const val ROUGH_LOW_DB = 0.6f
         const val ROUGH_HIGH_DB = 2.0f
 

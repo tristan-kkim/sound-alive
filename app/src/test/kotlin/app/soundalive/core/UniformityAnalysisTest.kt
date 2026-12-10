@@ -101,8 +101,9 @@ class UniformityAnalysisTest {
             Triple("0.2.0 AMPLITUDE(효과음 위주 켬)", HapticMode.AMPLITUDE, true),
             Triple("0.2.0 AMPLITUDE(효과음 위주 끔)", HapticMode.AMPLITUDE, false),
             Triple("0.3.0 BANDS(효과음 위주 끔)", HapticMode.BANDS, false),
+            Triple("0.4.1 BANDS 체감 곡선(효과음 위주 끔)", HapticMode.BANDS, false),
         )) {
-            val steps = HapticPipeline(sr, mode, HapticSettings(effectsOnly = eff)).processAll(x)
+            val steps = HapticPipeline(sr, mode, settingsFor(name, eff)).processAll(x)
             val seg = (0.6 * 100).toInt()
             val peaks = levels.indices.map { i ->
                 val part = steps.subList(i * seg, minOf((i + 1) * seg, steps.size))
@@ -167,8 +168,10 @@ class UniformityAnalysisTest {
             Triple("0.2.0 AMPLITUDE 효과음 위주 끔", HapticMode.AMPLITUDE, false),
             Triple("0.3.0 BANDS 효과음 위주 켬(게임)", HapticMode.BANDS, true),
             Triple("0.3.0 BANDS 효과음 위주 끔(음악)", HapticMode.BANDS, false),
+            Triple("0.4.1 BANDS 체감 곡선 효과음 위주 켬(게임)", HapticMode.BANDS, true),
+            Triple("0.4.1 BANDS 체감 곡선 효과음 위주 끔(음악)", HapticMode.BANDS, false),
         )) {
-            val steps = HapticPipeline(sr, mode, HapticSettings(effectsOnly = eff)).processAll(music)
+            val steps = HapticPipeline(sr, mode, settingsFor(name, eff)).processAll(music)
             val m = motor(commanded(steps))
             val on = m.filter { it > 0.03f }
             val mean = if (on.isEmpty()) 0.0 else on.average()
@@ -188,4 +191,9 @@ class UniformityAnalysisTest {
         assertTrue(db(bands[0]) - db(bands[3].coerceAtLeast(1e-6)) > 20)
         assertTrue(db(old[0]) - db(old[3].coerceAtLeast(1e-6)) < 10)
     }
+
+    /** 0.3.0 행은 그때 곡선(dB 1:1)·엔진 층 없이, 0.4.1 행은 지금 기본값으로 */
+    private fun settingsFor(name: String, eff: Boolean) =
+        if (name.startsWith("0.4")) HapticSettings(effectsOnly = eff)
+        else HapticSettings(effectsOnly = eff, curve = IntensityCurve(IntensityCurve.Kind.LINEAR_DB), rumble = 0f, hitGapMs = 0)
 }
