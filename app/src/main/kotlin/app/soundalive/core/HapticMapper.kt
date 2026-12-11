@@ -39,6 +39,8 @@ data class HapticSettings(
     val curve: IntensityCurve = IntensityCurve(),
     /** 대역 분담 방식: 타격(primitive)이 끝난 뒤 세기 파형을 쉬는 시간(ms). 타격이 이어지는 진동에 묻히지 않게 */
     val hitGapMs: Int = 30,
+    /** 세기를 무엇으로 나타낼지(0.4.2). 진폭 차이가 느껴지지 않는 기기에서 길이·펄스 수·종류로 바꾼다 */
+    val strengthAxis: StrengthAxis = StrengthAxis.AMPLITUDE,
 ) {
     fun sanitized() = copy(
         rumble = rumble.coerceIn(0f, 2f),

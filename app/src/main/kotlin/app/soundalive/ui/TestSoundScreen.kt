@@ -109,6 +109,13 @@ fun ConversionSettings(report: VibratorReport) {
             LabeledSlider("음악 거르기 ${"%.0f".format(s.effectsThresholdDb)} dB", s.effectsThresholdDb, 1f..15f) { v -> AppSettings.update { it.copy(effectsThresholdDb = v) } }
             Note("계속 깔리는 소리(배경음악, 긴 환경음)는 0.5초쯤 지나면 줄어들고, 그 위로 갑자기 솟는 소리에 반응합니다. 값을 올리면 음악에 덜 반응하지만 작은 효과음도 놓칩니다. 음악 속 북소리처럼 순간적인 소리는 완전히 거르지 못합니다.")
         }
+        Note("세기 표현(진단 화면 '세기 표현 비교'에서 약·중·강이 가장 잘 구분된 것을 고릅니다)")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            app.soundalive.core.StrengthAxis.entries.forEach { a ->
+                FilterChip(selected = s.strengthAxis == a, onClick = { AppSettings.update { it.copy(strengthAxis = a) } }, label = { Text(a.label) })
+            }
+        }
+        Note(s.strengthAxis.description + " 세기 파형·대역 분담 방식에 적용됩니다.")
         Note("세기 곡선(대역 분담 방식)")
         ToggleRow("체감 곡선(끄면 0.3.0의 dB 1:1)", s.perceptualCurve) { v -> AppSettings.update { it.copy(perceptualCurve = v) } }
         if (s.perceptualCurve) {

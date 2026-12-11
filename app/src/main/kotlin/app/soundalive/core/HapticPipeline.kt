@@ -24,6 +24,8 @@ class HapticPipeline(
     val planner = VibrationPlanner(mode, frameMs, chunkFrames, minControlPointMs = minControlPointMs)
     val bandPlanner: BandPlanner? =
         if (mode == HapticMode.BANDS) BandPlanner(frameMs, bandChunkFrames, settings, primitiveDurationsMs) else null
+    /** 세기 표현(0.4.2). 진폭 그대로면 명령을 바꾸지 않는다 */
+    val encoder = StrengthEncoder().also { it.configure(settings) }
     private var index = 0L
 
     var settings: HapticSettings
@@ -31,6 +33,7 @@ class HapticPipeline(
         set(value) {
             mapper.settings = value
             bandPlanner?.settings = value
+            encoder.configure(value)
         }
 
     var gainDb: Float
@@ -44,14 +47,17 @@ class HapticPipeline(
 
     private fun step(f: FrameFeatures): Step {
         val bp = bandPlanner
+        val now = index * frameStepMs
         return if (bp != null) {
             val o = bp.process(f)
-            Step(index++, f, o.frame, o.command)
+            Step(index++, f, o.frame, encoder.encode(o.command, now))
         } else {
             val h = mapper.map(f)
-            Step(index++, f, h, planner.process(h))
+            Step(index++, f, h, encoder.encode(planner.process(h), now))
         }
     }
+
+    private val frameStepMs = frameMs.toLong()
 
     fun process(samples: FloatArray, offset: Int = 0, length: Int = samples.size - offset, out: (Step) -> Unit) {
         extractor.process(samples, offset, length) { out(step(it)) }
@@ -75,6 +81,6 @@ class HapticPipeline(
     }
 
     fun reset() {
-        extractor.reset(); mapper.reset(); planner.reset(); bandPlanner?.reset(); index = 0
+        extractor.reset(); mapper.reset(); planner.reset(); bandPlanner?.reset(); encoder.reset(); index = 0
     }
 }

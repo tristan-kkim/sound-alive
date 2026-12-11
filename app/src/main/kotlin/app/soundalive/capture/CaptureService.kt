@@ -414,6 +414,10 @@ class CaptureService : Service() {
                                 lastKind = output.lastPrimitive ?: c.kind.label; lastLevel = c.scale; lastKindAt = nowMs
                                 hits.addFirst("%s %.0f%%".format(lastKind, c.scale * 100)); while (hits.size > 12) hits.removeLast()
                             }
+                            is VibrationCommand.Composition -> {
+                                lastKind = output.lastPrimitive ?: "primitive"; lastLevel = c.parts.maxOf { it.scale }; lastKindAt = nowMs
+                                hits.addFirst("%s %.0f%%".format(lastKind, lastLevel * 100)); while (hits.size > 12) hits.removeLast()
+                            }
                             is VibrationCommand.Waveform -> if (nowMs - lastKindAt > 80) { lastKind = "세기 파형"; lastLevel = c.amplitudes.max() / 255f; lastKindAt = nowMs }
                             VibrationCommand.Stop -> { lastKind = "멈춤"; lastLevel = 0f; lastKindAt = nowMs }
                             else -> { lastKind = c.javaClass.simpleName; lastKindAt = nowMs }

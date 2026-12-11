@@ -122,6 +122,33 @@ object TestVibrations {
     /** 소리 크기 0, -10, -20dB를 곡선으로 옮긴 세기(세기 파형). 0.3.0 곡선과 지금 곡선을 비교한다 */
     fun curveSteps(curve: app.soundalive.core.IntensityCurve): VibrationEffect = steps(listOf(-20f, -10f, 0f).map { curve.map(it) })
 
+    // ---- 세기 표현 비교(0.4.2) ----
+    // 변환과 같은 계산(StrengthEncoder)으로 약·중·강을 만든다. 손으로 가장 잘 구분되는 줄을 변환 설정의 '세기 표현'으로 고른다.
+
+    val COMPARE_LEVELS = listOf(0.3f, 0.6f, 1f)
+
+    /** (시작 시각 ms, 명령) 목록. 타격 약·중·강을 700ms 간격으로 두 번 */
+    fun axisHits(axis: app.soundalive.core.StrengthAxis, kind: app.soundalive.core.PrimitiveKind = app.soundalive.core.PrimitiveKind.THUD): List<Pair<Long, app.soundalive.core.VibrationCommand>> {
+        val enc = app.soundalive.core.StrengthEncoder(axis).also { it.cap = cap() }
+        val out = ArrayList<Pair<Long, app.soundalive.core.VibrationCommand>>()
+        var t = 0L
+        repeat(2) { COMPARE_LEVELS.forEach { lv -> enc.hit(kind, lv)?.let { out += t to it }; t += 700 } }
+        return out
+    }
+
+    /** 이어지는 진동 약·중·강: 각 900ms 켜고 400ms 쉬기 */
+    fun axisContinuous(axis: app.soundalive.core.StrengthAxis): List<Pair<Long, app.soundalive.core.VibrationCommand>> {
+        val out = ArrayList<Pair<Long, app.soundalive.core.VibrationCommand>>()
+        var t = 0L
+        COMPARE_LEVELS.forEach { lv ->
+            val enc = app.soundalive.core.StrengthEncoder(axis).also { it.cap = cap() }
+            val amp = (lv * cap() * 255).roundToInt().coerceIn(1, 255)
+            enc.encode(app.soundalive.core.VibrationCommand.Waveform(longArrayOf(900), intArrayOf(amp)), t)?.let { out += t to it }
+            t += 1300
+        }
+        return out
+    }
+
     fun supportsFrequencyTests(r: VibratorReport) =
         Build.VERSION.SDK_INT >= 36 && r.envelopeSupported && r.frequency != null
 }

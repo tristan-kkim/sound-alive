@@ -41,6 +41,8 @@ data class VibratorReport(
     val motorDetails: List<String> = emptyList(),
     /** 기기가 알려 준 primitive 길이(ms, API 31+). 대역 분담 방식이 primitive끼리·파형과 겹치지 않게 쓴다. */
     val primitiveDurationsMs: Map<String, Int> = emptyMap(),
+    /** Vibrator.areAllPrimitivesSupported(THUD, CLICK, TICK, LOW_TICK) 결과(API 31+) */
+    val allHitPrimitivesApi: Boolean? = null,
 ) {
     data class FrequencyInfo(
         val minHz: Float,
@@ -75,12 +77,21 @@ data class VibratorReport(
             appendLine("주파수 제어: ${if (sdkInt >= 36) "없음(getFrequencyProfile()이 null)" else "API 36 미만이라 확인 불가"}")
         }
         appendLine("기본 효과(primitive): ${primitives?.entries?.joinToString { "${it.key}=${if (it.value) "O" else "X"}" } ?: "API 30 미만"}")
-        if (primitiveDurationsMs.isNotEmpty()) appendLine("primitive 길이: ${primitiveDurationsMs.entries.joinToString { "${it.key} ${it.value}ms" }}")
+        appendLine("primitive 길이: ${primitiveDurationsText()}")
+        appendLine("THUD·CLICK·TICK·LOW_TICK 모두 지원: ${allHitPrimitivesSupported()?.toString() ?: "API 31 미만"}")
         appendLine("미리 정의된 효과: ${effects?.entries?.joinToString { "${it.key}=${it.value}" } ?: "-"}")
         appendLine("HapticGenerator: ${hapticGeneratorAvailable?.toString() ?: "API 31 미만"}")
         appendLine("터치 진동 설정: ${touchFeedbackEnabled?.toString() ?: "알 수 없음"}")
         probeErrors.forEach { appendLine("읽기 오류: $it") }
     }
+
+    fun primitiveDurationsText(): String =
+        if (primitiveDurationsMs.isEmpty()) (if (sdkInt >= 31) "기기가 알려 주지 않음(0ms)" else "API 31 미만")
+        else primitiveDurationsMs.entries.joinToString { "${it.key} ${it.value}ms" }
+
+    /** areAllPrimitivesSupported(THUD, CLICK, TICK, LOW_TICK)와 같은 값 */
+    fun allHitPrimitivesSupported(): Boolean? = allHitPrimitivesApi ?:
+        primitives?.let { p -> listOf("THUD", "CLICK", "TICK", "LOW_TICK").all { p[it] == true } }?.takeIf { sdkInt >= 31 }
 
     private fun fmtHz(v: Float?, api: Int) = when {
         v == null -> "API $api 미만이라 확인 불가"
@@ -102,12 +113,21 @@ data class VibratorReport(
         fun systemIntensities(context: Context): List<Pair<String, String>> = listOf(
             "media_vibration_intensity" to "시스템 진동 세기: 미디어",
             "haptic_feedback_intensity" to "시스템 진동 세기: 터치",
+            "notification_vibration_intensity" to "시스템 진동 세기: 알림",
+            "ring_vibration_intensity" to "시스템 진동 세기: 전화",
+            "alarm_vibration_intensity" to "시스템 진동 세기: 알람",
         ).map { (key, label) ->
-            val v = runCatching { android.provider.Settings.System.getInt(context.contentResolver, key) }.getOrNull()
-            label to when (v) {
-                null -> "읽을 수 없음(기기 설정에서 확인)"
-                0 -> "0 (끔)"; 1 -> "1 (약)"; 2 -> "2 (중)"; 3 -> "3 (강)"
-                else -> v.toString()
+            // 읽지 못한 이유(키 없음 / 권한)를 그대로 보여 준다. 제조사 고유 키는 추측해서 읽지 않는다.
+            val raw = runCatching { android.provider.Settings.System.getString(context.contentResolver, key) }
+            val v = raw.getOrNull()?.toIntOrNull()
+            label to when {
+                raw.isFailure -> "읽을 수 없음(${raw.exceptionOrNull()?.javaClass?.simpleName}) — 기기 설정에서 확인"
+                raw.getOrNull() == null -> "값 없음(이 기기에 키 $key 없음) — 기기 설정에서 확인"
+                v == 0 -> "0 (끔)"
+                v == 1 -> "1 (약)"
+                v == 2 -> "2 (중)"
+                v == 3 -> "3 (강)"
+                else -> raw.getOrNull()!!
             }
         }
 
@@ -204,6 +224,13 @@ data class VibratorReport(
                 names.indices.filter { d[it] > 0 }.associate { names[it] to d[it] }
             }.getOrDefault(emptyMap()) else emptyMap()
 
+            val allHit: Boolean? = if (Build.VERSION.SDK_INT >= 31) runCatching {
+                v.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_THUD, VibrationEffect.Composition.PRIMITIVE_CLICK,
+                    VibrationEffect.Composition.PRIMITIVE_TICK, VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                )
+            }.getOrNull() else null
+
             val touch = runCatching {
                 @Suppress("DEPRECATION")
                 Settings.System.getInt(context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED) != 0
@@ -233,6 +260,7 @@ data class VibratorReport(
                 probeErrors = errors,
                 primitiveDurationsMs = durations,
                 motorDetails = details,
+                allHitPrimitivesApi = allHit,
             )
         }
     }

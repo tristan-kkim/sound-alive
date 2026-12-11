@@ -57,6 +57,8 @@ data class UserSettings(
     val contrast: Float = 1f,
     /** 타격 뒤 쉬는 시간(ms) */
     val hitGapMs: Int = 30,
+    /** 세기 표현(0.4.2): 진폭·길이·펄스 수·종류·혼합 */
+    val strengthAxis: app.soundalive.core.StrengthAxis = app.soundalive.core.StrengthAxis.AMPLITUDE,
 ) {
     fun hapticSettings() = HapticSettings(
         intensity = if (enabled) intensity else 0f,
@@ -71,6 +73,7 @@ data class UserSettings(
             floor, contrast,
         ),
         hitGapMs = hitGapMs,
+        strengthAxis = strengthAxis,
     )
 }
 
@@ -109,6 +112,8 @@ object AppSettings {
             floor = p.getFloat("floor", 0.25f).coerceIn(0f, 0.6f),
             contrast = p.getFloat("contrast", 1f).coerceIn(0.5f, 3f),
             hitGapMs = p.getInt("hitGapMs", 30).coerceIn(0, 200),
+            strengthAxis = runCatching { app.soundalive.core.StrengthAxis.valueOf(p.getString("strengthAxis", "AMPLITUDE")!!) }
+                .getOrDefault(app.soundalive.core.StrengthAxis.AMPLITUDE),
         )
     }
 
@@ -136,6 +141,7 @@ object AppSettings {
             ?.putFloat("floor", s.floor)
             ?.putFloat("contrast", s.contrast)
             ?.putInt("hitGapMs", s.hitGapMs)
+            ?.putString("strengthAxis", s.strengthAxis.name)
             ?.apply()
     }
 

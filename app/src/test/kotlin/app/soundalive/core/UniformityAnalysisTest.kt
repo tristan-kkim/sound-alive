@@ -59,6 +59,7 @@ class UniformityAnalysisTest {
                 is VibrationCommand.Waveform -> fillFrom(start, c.timingsMs.indices.map { c.timingsMs[it] to c.amplitudes[it] / 255f })
                 is VibrationCommand.Pulse -> fillFrom(start, listOf(c.durationMs to 1f))
                 is VibrationCommand.Primitive -> fillFrom(start, listOf(c.kind.defaultDurationMs to c.scale))
+                is VibrationCommand.Composition -> fillFrom(start, c.parts.flatMap { listOf(it.delayMs.toLong() to 0f, it.kind.defaultDurationMs to it.scale) })
                 is VibrationCommand.Envelope -> fillFrom(start, c.points.map { it.durationMs to it.intensity })
                 is VibrationCommand.Frequency -> fillFrom(start, c.points.map { it.durationMs to it.amplitude })
                 VibrationCommand.Stop -> fillFrom(start, emptyList())

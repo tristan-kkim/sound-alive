@@ -21,7 +21,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import android.os.VibrationAttributes
+import androidx.compose.runtime.rememberCoroutineScope
 import app.soundalive.haptics.HapticOutput
+import app.soundalive.haptics.VibrationMeter
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import app.soundalive.haptics.TestVibrations
 import app.soundalive.haptics.VibratorReport
 
@@ -36,7 +43,28 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
     val conf = LocalConfiguration.current
     val screen = "${conf.screenWidthDp}×${conf.screenHeightDp}dp (${if (wide) "넓은 화면: 두 단" else "좁은 화면: 한 단"})"
     val appVersion = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?" }
-    val text = "앱 버전: $appVersion\n" + report.toText(screen)
+    val scope = rememberCoroutineScope()
+    var seqJob by remember { mutableStateOf<Job?>(null) }
+    /** (시작 ms, 명령) 목록을 변환과 같은 출력 경로(HapticOutput.execute)로 차례로 낸다 */
+    val playSeq: (List<Pair<Long, app.soundalive.core.VibrationCommand>>) -> Unit = { seq ->
+        seqJob?.cancel()
+        seqJob = scope.launch {
+            var t = 0L
+            for ((at, cmd) in seq) {
+                if (at > t) delay(at - t)
+                t = at
+                runCatching { output.execute(cmd) }.onFailure { lastError = "${it.javaClass.simpleName}: ${it.message}" }
+            }
+        }
+    }
+    val meter = remember { VibrationMeter(context) }
+    var meterResult by remember { mutableStateOf<VibrationMeter.Result?>(null) }
+    var meterStatus by remember { mutableStateOf<String?>(null) }
+    val systemValues = remember { VibratorReport.systemIntensities(context) }
+    val text = "앱 버전: $appVersion\n" + report.toText(screen) +
+        systemValues.joinToString("") { "${it.first}: ${it.second}\n" } +
+        "세기 상한: ${(app.soundalive.AppSettings.current.intensity * 100).toInt()}%\n" +
+        (meterResult?.let { it.toText() + meterVerdicts(it).joinToString("") { v -> "  판단: $v\n" } } ?: "실제 진동 측정: 안 함\n")
 
     AdaptiveColumns(
         wide,
@@ -73,9 +101,12 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
                 })
                 f?.samples?.forEach { (hz, g) -> Note("  %.0f Hz → %.2f G".format(hz, g)) }
                 KeyValue("기본 효과", report.primitives?.entries?.joinToString { "${it.key} ${if (it.value) "O" else "X"}" } ?: "API 30 미만")
+                KeyValue("THUD·CLICK·TICK·LOW_TICK 모두 지원", report.allHitPrimitivesSupported()?.let { if (it) "예" else "아니오" } ?: "API 31 미만")
+                KeyValue("primitive 길이", report.primitiveDurationsText())
                 KeyValue("미리 정의된 효과", report.effects?.entries?.joinToString { "${it.key} ${it.value}" } ?: "-")
                 KeyValue("HapticGenerator", report.hapticGeneratorAvailable?.let { if (it) "됨" else "안 됨" } ?: "API 31 미만")
-                app.soundalive.haptics.VibratorReport.systemIntensities(context).forEach { (k, v) -> KeyValue(k, v) }
+                systemValues.forEach { (k, v) -> KeyValue(k, v) }
+                Note("이 앱의 진동은 용도가 '미디어'라 미디어 진동 세기가 곱해집니다. 읽을 수 없으면 설정 > 소리 및 진동 > 진동 세기에서 미디어 막대를 확인해 주세요.")
                 KeyValue("터치 진동 설정", report.touchFeedbackEnabled?.let { if (it) "켜짐" else "꺼짐" } ?: "알 수 없음")
                 report.probeErrors.forEach { Text("읽기 오류: $it", color = MaterialTheme.colorScheme.error) }
             }
@@ -98,6 +129,63 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
                 Section("시험 진동 오류") {
                     Text(it, color = MaterialTheme.colorScheme.error)
                     Note("이 기기에서 이 진동을 만들 수 없었습니다. 이 문장을 기록에 남겨 주세요.")
+                }
+            }
+            Section("실제 진동 측정(가속도계)") {
+                Note("폰을 탁자에 평평하게 놓고 누르면 약 20초 동안 진동을 내면서 가속도계로 실제 흔들림을 잽니다. 손 감각이 아니라 숫자로 '넣은 진폭이 모터 출력에 반영되는지'를 봅니다. 결과는 위 '복사'에 함께 들어갑니다.")
+                if (!meter.available) Note("이 기기에서 가속도계를 찾지 못했습니다.")
+                Button(enabled = meter.available && meterStatus == null, onClick = {
+                    seqJob?.cancel()
+                    meterStatus = "준비 중"
+                    scope.launch {
+                        val r = meter.measure(meterItems(output, report)) { meterStatus = it }
+                        meterResult = r
+                        meterStatus = null
+                        if (r == null) lastError = "가속도계를 열지 못했습니다"
+                        else Log.i("SoundAliveDiag", r.toText())
+                    }
+                }) { Text(if (meterStatus == null) "실제 진동 측정 시작" else "재는 중…") }
+                meterStatus?.let { Note(it) }
+                meterResult?.let { r ->
+                    KeyValue("가속도계", "%s, %.0f Hz".format(r.sensorName, r.rateHz))
+                    KeyValue("바탕 흔들림", "%.3f m/s²".format(r.baseline))
+                    r.rows.groupBy { it.group }.forEach { (g, list) ->
+                        val max = list.maxOf { it.net }.takeIf { it > 0f } ?: 1f
+                        Note(g)
+                        list.forEach { row ->
+                            Note("  ${row.label}: %.3f m/s² (최대 대비 %d%%)".format(row.net, (row.net / max * 100).toInt()))
+                            row.error?.let { e -> Text(e, color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                    meterVerdicts(r).forEach { Note("판단: $it") }
+                    if (r.rateHz in 1f..250f) Note("가속도계 표본이 %.0f Hz로 느려 모터 떨림(150~250Hz)이 일부만 잡힙니다. 단계끼리 비교하는 데는 쓸 수 있습니다.".format(r.rateHz))
+                }
+            }
+            Section("세기 표현 비교") {
+                Note("같은 약(30%)·중(60%)·강(100%)을 다섯 가지 방법으로 냅니다. 변환과 같은 계산·같은 출력 경로를 씁니다. 약·중·강이 가장 또렷하게 구분되는 줄을 변환 설정의 '세기 표현'에서 같은 이름으로 고르세요.")
+                app.soundalive.core.StrengthAxis.entries.forEach { axis ->
+                    Text(axis.label, style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { playSeq(TestVibrations.axisHits(axis)) }) { Text("타격 약·중·강") }
+                        OutlinedButton(onClick = { playSeq(TestVibrations.axisContinuous(axis)) }) { Text("이어지는 약·중·강") }
+                    }
+                    Note(axis.description)
+                }
+                if (Build.VERSION.SDK_INT >= 33) {
+                    Text("진동 용도 비교(진폭 약·중·강)", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "미디어(앱이 쓰는 것)" to VibrationAttributes.USAGE_MEDIA,
+                            "터치" to VibrationAttributes.USAGE_TOUCH,
+                            "알람" to VibrationAttributes.USAGE_ALARM,
+                        ).forEach { (label, usage) ->
+                            OutlinedButton(onClick = {
+                                seqJob?.cancel()
+                                lastError = output.tryPlayWithUsage(usage) { TestVibrations.steps(TestVibrations.COMPARE_LEVELS) }
+                            }) { Text(label) }
+                        }
+                    }
+                    Note("용도마다 시스템 진동 세기 설정이 따로 곱해집니다. 미디어에서는 구분이 안 되는데 터치·알람에서 구분되면 모터가 아니라 시스템 세기 조정(미디어 진동 세기) 쪽입니다. 앱 변환은 계속 미디어를 씁니다.")
                 }
             }
             Section("체감 시험 패턴") {
@@ -220,4 +308,40 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
             }
         },
     )
+}
+
+/** 측정할 단계. 모든 진폭은 세기 상한을 곱한다(모터 정상 최대 255를 넘지 않는다). */
+private fun meterItems(output: HapticOutput, report: VibratorReport): List<VibrationMeter.Item> {
+    val cap = app.soundalive.AppSettings.current.intensity.coerceIn(0f, 1f)
+    fun amp(lv: Float) = (lv * cap * 255).roundToInt().coerceIn(1, 255)
+    val items = ArrayList<VibrationMeter.Item>()
+    listOf(0.1f, 0.3f, 0.6f, 1f).forEach { lv ->
+        items += VibrationMeter.Item(GROUP_AMP, "진폭 ${(lv * 100).toInt()}% (${amp(lv)})", 400) { output.tryPlay { VibrationMeter.oneShot(amp(lv), 400) } }
+    }
+    if (Build.VERSION.SDK_INT >= 33) listOf(0.3f, 1f).forEach { lv ->
+        items += VibrationMeter.Item(GROUP_TOUCH, "진폭 ${(lv * 100).toInt()}% (${amp(lv)})", 400) {
+            output.tryPlayWithUsage(VibrationAttributes.USAGE_TOUCH) { VibrationMeter.oneShot(amp(lv), 400) }
+        }
+    }
+    if (Build.VERSION.SDK_INT >= 31 && report.primitives?.get("THUD") == true) listOf(0.3f, 0.6f, 1f).forEach { lv ->
+        items += VibrationMeter.Item(GROUP_THUD, "THUD ${(lv * 100).toInt()}%", 250) {
+            output.tryPlay { VibrationEffect.startComposition().addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, (lv * cap).coerceIn(0.01f, 1f)).compose() }
+        }
+    }
+    listOf(15L, 40L, 120L).forEach { ms ->
+        items += VibrationMeter.Item(GROUP_LEN, "${ms}ms", 250) { output.tryPlay { VibrationMeter.oneShot(amp(1f), ms) } }
+    }
+    return items
+}
+
+private const val GROUP_AMP = "진폭(미디어 용도)"
+private const val GROUP_TOUCH = "진폭(터치 용도)"
+private const val GROUP_THUD = "THUD 세기"
+private const val GROUP_LEN = "길이(같은 진폭)"
+
+private fun meterVerdicts(r: VibrationMeter.Result): List<String> = buildList {
+    r.verdict(GROUP_AMP, 3.3f, from = 1)?.let { add("진폭(미디어): ${it.text}") }
+    r.verdict(GROUP_TOUCH, 3.3f)?.let { add("진폭(터치): ${it.text}") }
+    r.verdict(GROUP_THUD, 3.3f)?.let { add("THUD 세기: ${it.text}") }
+    r.verdict(GROUP_LEN, 8f)?.let { add("길이: ${it.text.replace("진폭을", "길이를").replace("진폭에", "길이에").replace("진폭으로", "길이로")}") }
 }

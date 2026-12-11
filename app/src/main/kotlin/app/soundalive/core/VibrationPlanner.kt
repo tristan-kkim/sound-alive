@@ -50,6 +50,14 @@ sealed class VibrationCommand {
     /** Composition primitive 하나. scale은 0..세기 상한. [band]: 0 저음, 1 중음, 2 고음 */
     data class Primitive(val kind: PrimitiveKind, val scale: Float, val band: Int) : VibrationCommand()
 
+    /**
+     * primitive 여러 개를 이어서(0.4.2 세기 표현: 횟수·종류). [Part.delayMs]는 앞 primitive가 끝난 뒤 쉬는 시간.
+     * scale은 0..세기 상한.
+     */
+    data class Composition(val parts: List<Part>) : VibrationCommand() {
+        data class Part(val kind: PrimitiveKind, val scale: Float, val delayMs: Int)
+    }
+
     data object Stop : VibrationCommand()
 }
 
