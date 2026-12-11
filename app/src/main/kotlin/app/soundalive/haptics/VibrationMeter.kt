@@ -44,7 +44,7 @@ class VibrationMeter(context: Context) {
                 val max = list.maxOf { it.net }.takeIf { it > 0f } ?: 1f
                 appendLine("  [$g]")
                 list.forEach {
-                    appendLine("    %s: %.3f (최대 대비 %d%%)%s".format(it.label, it.net, (it.net / max * 100).toInt(), it.error?.let { e -> " 오류 $e" } ?: ""))
+                    appendLine("    %s: %.3f (최대 대비 %d%%, 표본 %d개)%s".format(it.label, it.net, (it.net / max * 100).toInt(), it.samples, it.error?.let { e -> " 오류 $e" } ?: ""))
                 }
             }
         }

@@ -105,13 +105,13 @@ class StrengthEncoderTest {
     // ---- 파이프라인 전체: 소리 크기가 다른 저음 타격이 길이 차이로 나오는지 ----
     private val sr = 48_000
 
-    private fun burst(rmsDb: Double, sec: Double = 0.15): FloatArray {
+    private fun burst(rmsDb: Double, sec: Double = 0.15, freq: Double = 60.0): FloatArray {
         val amp = 10.0.pow(rmsDb / 20) * sqrt(2.0)
         val n = (sec * sr).toInt()
         return FloatArray(n) { i ->
             val t = i.toDouble() / sr
             val env = minOf(1.0, t / 0.003) * minOf(1.0, (sec - t) / 0.01)
-            (amp * env * sin(2 * PI * 60.0 * t)).toFloat()
+            (amp * env * sin(2 * PI * freq * t)).toFloat()
         }
     }
 
@@ -127,5 +127,26 @@ class StrengthEncoderTest {
         val (a, b, c) = hits.take(3)
         assertTrue("타격 길이 $hits", a > b && b > c)
         assertTrue(p.processAll(input).all { s -> (s.command as? VibrationCommand.Waveform)?.amplitudes?.all { it <= 255 } ?: true })
+    }
+
+    /** 0.4.2 검토에서 찾은 것: 대역 분담이 타격 뒤 보내는 멈춤이 여러 번 치기를 끊으면 안 된다 */
+    @Test
+    fun repeatedHitsAreNotCancelledByFollowingStop() {
+        val gap = FloatArray(sr * 6 / 10)
+        // 중·고음 타격(CLICK): 저음 꼬리가 없어 대역 분담이 약 90ms 뒤 멈춤을 보낸다. CLICK 3번은 약 165ms
+        val click = burst(-6.0, 0.02, freq = 3000.0)
+        val input = FloatArray(gap.size * 2 + click.size).also { click.copyInto(it, gap.size) }
+        val p = HapticPipeline(sr, HapticMode.BANDS, HapticSettings(intensity = 1f, effectsOnly = false, rumble = 0f, strengthAxis = StrengthAxis.DENSITY))
+        val steps = p.processAll(input)
+        val hitIdx = steps.indexOfFirst { it.command is VibrationCommand.Composition }
+        assertTrue("타격이 없음", hitIdx >= 0)
+        val comp = steps[hitIdx].command as VibrationCommand.Composition
+        assertTrue("큰 타격은 2번 이상: ${comp.parts.size}", comp.parts.size >= 2)
+        val endMs = comp.parts.sumOf { it.delayMs + it.kind.defaultDurationMs }
+        val cutters = steps.drop(hitIdx + 1).filter { (it.index - steps[hitIdx].index) * 10 < endMs && it.command != null }
+        assertTrue("타격 ${comp.parts.size}번 도중 다른 명령: ${cutters.map { it.index to it.command }}", cutters.isEmpty())
+        // 대역 분담이 보낸 멈춤은 타격이 끝난 뒤에는 그대로 나간다(타격이 길지 않을 때)
+        val plain = HapticPipeline(sr, HapticMode.BANDS, HapticSettings(intensity = 1f, effectsOnly = false, rumble = 0f))
+        assertTrue(plain.processAll(input).any { it.command == VibrationCommand.Stop })
     }
 }

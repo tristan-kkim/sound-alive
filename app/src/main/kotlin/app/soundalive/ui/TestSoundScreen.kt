@@ -115,7 +115,7 @@ fun ConversionSettings(report: VibratorReport) {
                 FilterChip(selected = s.strengthAxis == a, onClick = { AppSettings.update { it.copy(strengthAxis = a) } }, label = { Text(a.label) })
             }
         }
-        Note(s.strengthAxis.description + " 세기 파형·대역 분담 방식에 적용됩니다.")
+        Note(s.strengthAxis.description + " 대역 분담 방식(게임·음악 프리셋, 자동)에만 적용됩니다. primitive 종류·혼합은 대역별 타격 종류(저음 THUD, 중·고음 CLICK·TICK) 대신 세기로 종류를 고릅니다.")
         Note("세기 곡선(대역 분담 방식)")
         ToggleRow("체감 곡선(끄면 0.3.0의 dB 1:1)", s.perceptualCurve) { v -> AppSettings.update { it.copy(perceptualCurve = v) } }
         if (s.perceptualCurve) {

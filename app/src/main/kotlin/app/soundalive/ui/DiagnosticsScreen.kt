@@ -132,7 +132,7 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
                 }
             }
             Section("실제 진동 측정(가속도계)") {
-                Note("폰을 탁자에 평평하게 놓고 누르면 약 20초 동안 진동을 내면서 가속도계로 실제 흔들림을 잽니다. 손 감각이 아니라 숫자로 '넣은 진폭이 모터 출력에 반영되는지'를 봅니다. 결과는 위 '복사'에 함께 들어갑니다.")
+                Note("폰을 탁자에 평평하게 놓고 누르면 약 15초 동안 진동을 내면서 가속도계로 실제 흔들림을 잽니다. 손 감각이 아니라 숫자로 '넣은 진폭이 모터 출력에 반영되는지'를 봅니다. 결과는 위 '복사'에 함께 들어갑니다.")
                 if (!meter.available) Note("이 기기에서 가속도계를 찾지 못했습니다.")
                 Button(enabled = meter.available && meterStatus == null, onClick = {
                     seqJob?.cancel()
@@ -153,7 +153,7 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
                         val max = list.maxOf { it.net }.takeIf { it > 0f } ?: 1f
                         Note(g)
                         list.forEach { row ->
-                            Note("  ${row.label}: %.3f m/s² (최대 대비 %d%%)".format(row.net, (row.net / max * 100).toInt()))
+                            Note("  ${row.label}: %.3f m/s² (최대 대비 %d%%, 표본 %d개)".format(row.net, (row.net / max * 100).toInt(), row.samples))
                             row.error?.let { e -> Text(e, color = MaterialTheme.colorScheme.error) }
                         }
                     }
@@ -343,5 +343,5 @@ private fun meterVerdicts(r: VibrationMeter.Result): List<String> = buildList {
     r.verdict(GROUP_AMP, 3.3f, from = 1)?.let { add("진폭(미디어): ${it.text}") }
     r.verdict(GROUP_TOUCH, 3.3f)?.let { add("진폭(터치): ${it.text}") }
     r.verdict(GROUP_THUD, 3.3f)?.let { add("THUD 세기: ${it.text}") }
-    r.verdict(GROUP_LEN, 8f)?.let { add("길이: ${it.text.replace("진폭을", "길이를").replace("진폭에", "길이에").replace("진폭으로", "길이로")}") }
+    r.verdict(GROUP_LEN, 2.8f)?.let { add("길이: ${it.text.replace("진폭을", "길이를").replace("진폭에", "길이에").replace("진폭으로", "길이로")}") }
 }

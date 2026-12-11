@@ -33,6 +33,8 @@ class StrengthEncoder(var axis: StrengthAxis = StrengthAxis.AMPLITUDE) {
     var cap: Float = 0.7f
     /** 타격 뒤 쉬는 시간(ms). 길게 바꾼 타격 뒤에도 똑같이 쉰다 */
     var hitGapMs: Int = 30
+    /** 기기가 알려 준 primitive 길이(없으면 기본값). 여러 번 치기가 끝나는 시각을 셀 때 쓴다 */
+    var primitiveDurationsMs: Map<PrimitiveKind, Long> = emptyMap()
 
     private var busyUntilMs = Long.MIN_VALUE
 
@@ -52,6 +54,8 @@ class StrengthEncoder(var axis: StrengthAxis = StrengthAxis.AMPLITUDE) {
         return when (cmd) {
             is VibrationCommand.Primitive -> hit(cmd.kind, level(cmd.scale), cmd.band).also { busy(nowMs, it) }
             is VibrationCommand.Waveform -> if (nowMs < busyUntilMs) null else continuous(cmd, nowMs)
+            // 대역 분담은 타격 뒤 첫 무음 묶음에서 멈춤을 보낸다. 길게·여러 번으로 바꾼 타격이 아직 나는 중이면 끊지 않는다
+            VibrationCommand.Stop -> if (nowMs < busyUntilMs) null else cmd
             else -> cmd
         }
     }
@@ -61,7 +65,7 @@ class StrengthEncoder(var axis: StrengthAxis = StrengthAxis.AMPLITUDE) {
     private fun busy(nowMs: Long, c: VibrationCommand?) {
         val ms = when (c) {
             is VibrationCommand.Waveform -> c.totalMs
-            is VibrationCommand.Composition -> c.parts.sumOf { it.delayMs + it.kind.defaultDurationMs }
+            is VibrationCommand.Composition -> c.parts.sumOf { it.delayMs + (primitiveDurationsMs[it.kind] ?: it.kind.defaultDurationMs) }
             else -> 0L
         }
         busyUntilMs = nowMs + ms + hitGapMs
