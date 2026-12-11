@@ -14,6 +14,7 @@ enum class TestSound(val label: String, val description: String) {
     PUNCH("타격", "짧은 딱 소리와 80Hz 저음 울림"),
     GUNSHOT("총성", "아주 짧고 날카로운 잡음 터짐 세 번"),
     ENGINE("엔진", "40Hz 근처에서 웅웅 떨리는 연속음"),
+    ENGINE_REV("엔진 가속", "공회전 → 가속(점화 30→180Hz) → 감속. 폭발마다 세기가 조금씩 다른 배기 떨림"),
     FOOTSTEPS("발소리", "부드러운 저음 쿵이 일정한 간격으로 여섯 번"),
     MIX("섞어서", "엔진 위로 타격·총성·폭발이 차례로"),
     PITCH_STEPS("음높이 계단", "60Hz → 150 → 400 → 1000 → 3000Hz 짧은 음, 낮은 것부터 높은 것까지"),
@@ -46,6 +47,7 @@ class TestSoundSynth(private val sr: Int) {
         TestSound.PUNCH -> repeat(punch(), times = 4, gapSec = 0.45)
         TestSound.GUNSHOT -> repeat(gunshot(), times = 3, gapSec = 0.35)
         TestSound.ENGINE -> engine(2.5)
+        TestSound.ENGINE_REV -> engineRev()
         TestSound.FOOTSTEPS -> repeat(footstep(), times = 6, gapSec = 0.42)
         TestSound.MIX -> mix()
         TestSound.PITCH_STEPS -> pitchSteps()
@@ -182,6 +184,40 @@ class TestSoundSynth(private val sr: Int) {
         val lp = Biquad.lowPass(sr, 300.0)
         for (i in out.indices) out[i] = lp.process(out[i])
         return normalize(out, 0.6f)
+    }
+
+    /**
+     * 점화 주파수 [firingHz]를 따라가는 배기음 비슷한 소리. 점화마다 짧은 감쇠 펄스를 내고, 펄스 세기는 난수로 0.55~1.0
+     * (실린더마다 다른 폭발 = 배기 떨림). 회전이 오를수록 커진다(최대 +8dB). 1.5kHz 저역 통과.
+     */
+    fun engineRev(): FloatArray {
+        val sec = 5.0
+        val out = buf(sec)
+        val rnd = Random(7)
+        fun firingHz(t: Double): Double = when {
+            t < 1.0 -> 30.0
+            t < 3.0 -> 30.0 + 150.0 * ((t - 1.0) / 2.0)
+            t < 3.5 -> 180.0
+            t < 4.5 -> 180.0 - 150.0 * ((t - 3.5) / 1.0)
+            else -> 30.0
+        }
+        var phase = 0.0
+        var pulseAmp = 1.0
+        var sincePulse = 1.0
+        val lp = Biquad.lowPass(sr, 1500.0)
+        for (i in out.indices) {
+            val t = i.toDouble() / sr
+            val f = firingHz(t)
+            phase += f / sr
+            if (phase >= 1.0) { phase -= 1.0; sincePulse = 0.0; pulseAmp = 0.55 + 0.45 * rnd.nextDouble() }
+            // 점화 펄스: 낮은 울림(점화 주파수의 1.5배)이 점화 간격의 약 1/3 안에 꺼진다
+            val body = sin(2 * PI * 1.5 * f * sincePulse) * exp(-sincePulse * f * 3)
+            sincePulse += 1.0 / sr
+            val rpmGain = Math.pow(10.0, 8.0 * (f - 30.0) / 150.0 / 20.0)
+            val fade = minOf(1.0, t / 0.2, (sec - t) / 0.2)
+            out[i] = lp.process((pulseAmp * body * rpmGain * fade + 0.03 * (rnd.nextDouble() * 2 - 1) * fade).toFloat())
+        }
+        return normalize(out, 0.7f)
     }
 
     /** 부드러운 저음 쿵(60Hz, 빠른 감쇠) + 약간의 잡음. */

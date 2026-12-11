@@ -30,8 +30,22 @@ data class HapticSettings(
     val pitchTexture: Boolean = true,
     /** 좌우·퍼짐에 따라 진동 패턴을 바꾼다. */
     val spatial: Boolean = true,
+    /**
+     * 엔진·지속 저음 감도(0..2). 대역 분담 방식에서 계속 이어지는 낮은 소리(엔진, 배기음)의 크기 변화와 떨림을
+     * 진동 세기로 옮기는 정도. 0이면 끈다. 효과음 위주여도 이 층은 남는다(거친 소리만).
+     */
+    val rumble: Float = 1.0f,
+    /** 대역 분담 방식의 소리 크기 → 세기 곡선(0.4.0). */
+    val curve: IntensityCurve = IntensityCurve(),
+    /** 대역 분담 방식: 타격(primitive)이 끝난 뒤 세기 파형을 쉬는 시간(ms). 타격이 이어지는 진동에 묻히지 않게 */
+    val hitGapMs: Int = 30,
+    /** 세기를 무엇으로 나타낼지(0.4.2). 진폭 차이가 느껴지지 않는 기기에서 길이·펄스 수·종류로 바꾼다 */
+    val strengthAxis: StrengthAxis = StrengthAxis.AMPLITUDE,
 ) {
     fun sanitized() = copy(
+        rumble = rumble.coerceIn(0f, 2f),
+        curve = curve.sanitized(),
+        hitGapMs = hitGapMs.coerceIn(0, 200),
         intensity = intensity.coerceIn(0f, 1f),
         bassWeight = bassWeight.coerceIn(0f, 2f),
         transientWeight = transientWeight.coerceIn(0f, 2f),

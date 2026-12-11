@@ -44,6 +44,7 @@ class HapticOutput(context: Context, private val report: VibratorReport) {
             is VibrationCommand.Envelope -> envelope(cmd)
             is VibrationCommand.Frequency -> frequency(cmd)
             is VibrationCommand.Primitive -> primitive(cmd)
+            is VibrationCommand.Composition -> composition(cmd)
             VibrationCommand.Stop -> {
                 stop()
                 null
@@ -104,6 +105,44 @@ class HapticOutput(context: Context, private val report: VibratorReport) {
         val ms = (cmd.kind.defaultDurationMs).coerceIn(8, 40)
         val amp = app.soundalive.core.VibrationPlanner.toAmp(scale)
         return if (amp > 0) VibrationEffect.createOneShot(ms, amp) else null
+    }
+
+    /** 이 기기가 지원하는 primitive 이름(대체 순서대로 찾는다). 없으면 null */
+    private fun supportedName(kind: app.soundalive.core.PrimitiveKind): String? {
+        val order = when (kind) {
+            app.soundalive.core.PrimitiveKind.THUD -> listOf("THUD", "LOW_TICK", "CLICK")
+            app.soundalive.core.PrimitiveKind.CLICK -> listOf("CLICK", "TICK")
+            app.soundalive.core.PrimitiveKind.TICK -> listOf("TICK", "CLICK")
+            app.soundalive.core.PrimitiveKind.LOW_TICK -> listOf("LOW_TICK", "TICK", "CLICK")
+        }
+        return order.firstOrNull { report.primitives?.get(it) == true }
+    }
+
+    /**
+     * primitive 여러 개(세기 표현: 횟수·종류). 지원하지 않는 primitive는 비슷한 것으로, 하나도 없으면
+     * 같은 간격의 짧은 진동으로 낸다.
+     */
+    private fun composition(cmd: VibrationCommand.Composition): VibrationEffect? {
+        val parts = cmd.parts.filter { it.scale > 0f }
+        if (parts.isEmpty()) return null
+        if (Build.VERSION.SDK_INT >= 31) {
+            val names = parts.map { supportedName(it.kind) }
+            if (names.all { it != null }) {
+                lastPrimitive = names.joinToString("+")
+                return runCatching {
+                    val c = VibrationEffect.startComposition()
+                    parts.forEachIndexed { i, p -> c.addPrimitive(primitiveId(names[i]!!)!!, p.scale.coerceIn(0f, 1f), p.delayMs.coerceAtLeast(0)) }
+                    c.compose()
+                }.onFailure { Log.w(TAG, "composition failed", it) }.getOrNull()
+            }
+        }
+        lastPrimitive = "pulse×${parts.size}"
+        val t = ArrayList<Long>(); val a = ArrayList<Int>()
+        parts.forEachIndexed { i, p ->
+            if (i > 0) { t.add(p.delayMs.toLong()); a.add(0) }
+            t.add(p.kind.defaultDurationMs.coerceIn(8, 40)); a.add(app.soundalive.core.VibrationPlanner.toAmp(p.scale).coerceAtLeast(1))
+        }
+        return VibrationEffect.createWaveform(t.toLongArray(), a.toIntArray(), -1)
     }
 
     /** 화면 표시용: 마지막으로 낸 primitive 이름(대체된 것 포함) */
@@ -174,6 +213,22 @@ class HapticOutput(context: Context, private val report: VibratorReport) {
         } else {
             @Suppress("DEPRECATION")
             vibrator.vibrate(effect, AUDIO_ATTRS)
+        }
+    }
+
+    /**
+     * 진단 화면 전용: 같은 효과를 다른 진동 용도로 낸다. 용도마다 시스템의 진동 세기 설정(미디어·터치·알림 등)이
+     * 따로 곱해지므로, 용도를 바꿔 차이가 생기면 모터가 아니라 시스템 세기 조정 쪽 문제다. 변환은 늘 MEDIA를 쓴다.
+     */
+    fun tryPlayWithUsage(usage: Int, build: () -> VibrationEffect): String? {
+        if (!AppSettings.current.enabled) return null
+        if (Build.VERSION.SDK_INT < 33) return "API 33 미만이라 용도를 고를 수 없습니다"
+        return try {
+            commandCount++
+            vibrator.vibrate(build(), VibrationAttributes.createForUsage(usage))
+            null
+        } catch (e: Exception) {
+            "${e.javaClass.simpleName}: ${e.message}"
         }
     }
 

@@ -51,6 +51,8 @@ fun EqSection(st: CaptureUiState) {
         }
         KeyValue("지금 진동", if (st.outputKind.isEmpty()) "-" else "${st.outputKind} ${(st.outputLevel * 100).roundToInt()}%")
         KeyValue("최근 타격", if (st.recentHits.isEmpty()) "-" else st.recentHits.take(8).joinToString("  "))
+        Meter("엔진·배기음으로 보는 정도", st.engineLike)
+        Note("저음·중저음 크기가 빠르게 출렁이는 소리(엔진, 배기음)일수록 찹니다. 효과음 위주에서는 이 값만큼 엔진 진동을 통과시킵니다. 엔진 소리에 진동이 약하면 변환 설정의 '엔진·배기음 감도'를 올립니다.")
         Note("대역 분담 방식: 저음은 세기 파형, 저음이 솟으면 THUD, 중음이 솟으면 CLICK, 고음이 솟으면 TICK. 음악용(효과음 위주 끔)이면 이어지는 중·고음도 LOW_TICK·TICK 반복.")
         OutlinedButton(onClick = {
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, HapticTrace.csv())
@@ -84,7 +86,7 @@ fun QuickModeSection(report: VibratorReport, st: CaptureUiState) {
             Button(onClick = { AppSettings.applyGamePreset() }) { Text("게임용") }
             Button(onClick = { AppSettings.applyMusicPreset() }) { Text("음악용") }
         }
-        Note("게임용: 대역 분담 + 효과음 위주(배경음악 거름). 음악용: 대역 분담 + 계속 깔리는 소리에도 반응.")
+        Note("게임용: 대역 분담 + 효과음 위주(배경음악 거름) + 엔진·배기음 따라가기. 음악용: 대역 분담 + 계속 깔리는 소리에도 반응.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
                 ModeChoice.BANDS to "대역 분담(새)",

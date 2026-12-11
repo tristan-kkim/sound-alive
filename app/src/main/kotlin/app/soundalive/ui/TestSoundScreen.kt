@@ -109,6 +109,24 @@ fun ConversionSettings(report: VibratorReport) {
             LabeledSlider("음악 거르기 ${"%.0f".format(s.effectsThresholdDb)} dB", s.effectsThresholdDb, 1f..15f) { v -> AppSettings.update { it.copy(effectsThresholdDb = v) } }
             Note("계속 깔리는 소리(배경음악, 긴 환경음)는 0.5초쯤 지나면 줄어들고, 그 위로 갑자기 솟는 소리에 반응합니다. 값을 올리면 음악에 덜 반응하지만 작은 효과음도 놓칩니다. 음악 속 북소리처럼 순간적인 소리는 완전히 거르지 못합니다.")
         }
+        Note("세기 표현(진단 화면 '세기 표현 비교'에서 약·중·강이 가장 잘 구분된 것을 고릅니다)")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            app.soundalive.core.StrengthAxis.entries.forEach { a ->
+                FilterChip(selected = s.strengthAxis == a, onClick = { AppSettings.update { it.copy(strengthAxis = a) } }, label = { Text(a.label) })
+            }
+        }
+        Note(s.strengthAxis.description + " 대역 분담 방식(게임·음악 프리셋, 자동)에만 적용됩니다. primitive 종류·혼합은 대역별 타격 종류(저음 THUD, 중·고음 CLICK·TICK) 대신 세기로 종류를 고릅니다.")
+        Note("세기 곡선(대역 분담 방식)")
+        ToggleRow("체감 곡선(끄면 0.3.0의 dB 1:1)", s.perceptualCurve) { v -> AppSettings.update { it.copy(perceptualCurve = v) } }
+        if (s.perceptualCurve) {
+            LabeledSlider("최저 세기 ${(s.floor * 100).roundToInt()}%", s.floor, 0f..0.6f) { v -> AppSettings.update { it.copy(floor = v) } }
+            LabeledSlider("차이 강조 ×${"%.1f".format(s.contrast)}", s.contrast, 0.5f..3f) { v -> AppSettings.update { it.copy(contrast = v) } }
+            Note("최저 세기: 진동이 나면 적어도 이만큼(세기 상한 기준). 모터가 아주 약한 세기를 못 느끼게 하는 것을 막습니다. 진단 화면의 '0→100% 천천히'에서 처음 느껴지는 세기에 맞추면 좋습니다. 차이 강조: ×2면 소리 크기 차이를 두 배로 과장합니다(30dB 범위를 15dB로).")
+        }
+        LabeledSlider("타격 뒤 쉬기 ${s.hitGapMs}ms", s.hitGapMs.toFloat(), 0f..120f, steps = 11) { v -> AppSettings.update { it.copy(hitGapMs = (v / 10).roundToInt() * 10) } }
+        Note("타격(THUD·CLICK·TICK) 뒤 이 시간만큼 이어지는 진동을 쉬어 타격이 묻히지 않게 합니다.")
+        LabeledSlider("엔진·배기음 감도 ${(s.rumble * 100).roundToInt()}%", s.rumble, 0f..2f) { v -> AppSettings.update { it.copy(rumble = v) } }
+        Note("대역 분담 방식에서 계속 이어지는 낮은 소리(엔진, 배기음)를 따라갑니다. 엔진이 커지면 세지고, 폭발 하나하나의 출렁임을 2배로 넓혀 떨림이 느껴지게 합니다. 효과음 위주에서도 거친 소리(배기음처럼 크기가 빠르게 출렁이는 소리)는 통과하고, 매끈한 배경음악은 걸러집니다. 0%면 끕니다.")
         ToggleRow("음높이에 따라 질감 바꾸기", s.pitchTexture) { v -> AppSettings.update { it.copy(pitchTexture = v) } }
         Note("낮은 소리는 매끈하게, 중간은 출렁이게, 높은 소리는 잘게 떨리게. 엔벨로프·주파수 방식에서는 날카로움·주파수도 높아집니다.")
         ToggleRow("좌우 방향 패턴", s.spatial) { v -> AppSettings.update { it.copy(spatial = v) } }

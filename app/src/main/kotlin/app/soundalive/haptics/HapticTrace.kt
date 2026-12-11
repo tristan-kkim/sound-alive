@@ -37,6 +37,7 @@ object HapticTrace {
         null -> ""
         is VibrationCommand.Waveform -> "wave " + c.amplitudes.joinToString(" ") + " / " + c.timingsMs.joinToString(" ") + "ms"
         is VibrationCommand.Primitive -> "%s %.2f".format(c.kind.label, c.scale)
+        is VibrationCommand.Composition -> c.parts.joinToString("+") { "%s %.2f".format(it.kind.label, it.scale) }
         is VibrationCommand.Pulse -> "pulse ${c.durationMs}ms"
         is VibrationCommand.Envelope -> "envelope ${c.points.size}pt"
         is VibrationCommand.Frequency -> "freq ${c.points.size}pt"

@@ -47,6 +47,18 @@ data class UserSettings(
     val overlay: Boolean = false,
     /** 기기 햅틱 엔진 방식에서 다시 내보내는 소리 크기(0..0.5). 작을수록 이중으로 들리는 소리가 작다. */
     val engineVolume: Float = 0.1f,
+    /** 엔진·지속 저음 감도(0..2). 대역 분담 방식에서 엔진·배기음의 크기 변화와 떨림을 옮기는 정도 */
+    val rumble: Float = 1f,
+    /** 세기 곡선: true면 체감 곡선(바닥값 + dB 고르게), false면 0.3.0의 dB 1:1 */
+    val perceptualCurve: Boolean = true,
+    /** 최저 세기(바닥값, 0..0.6) */
+    val floor: Float = 0.25f,
+    /** 세기 차이 강조(0.5..3) */
+    val contrast: Float = 1f,
+    /** 타격 뒤 쉬는 시간(ms) */
+    val hitGapMs: Int = 30,
+    /** 세기 표현(0.4.2): 진폭·길이·펄스 수·종류·혼합 */
+    val strengthAxis: app.soundalive.core.StrengthAxis = app.soundalive.core.StrengthAxis.AMPLITUDE,
 ) {
     fun hapticSettings() = HapticSettings(
         intensity = if (enabled) intensity else 0f,
@@ -55,6 +67,13 @@ data class UserSettings(
         effectsOnly = effectsOnly,
         pitchTexture = pitchTexture,
         spatial = spatial,
+        rumble = rumble,
+        curve = app.soundalive.core.IntensityCurve(
+            if (perceptualCurve) app.soundalive.core.IntensityCurve.Kind.PERCEPTUAL else app.soundalive.core.IntensityCurve.Kind.LINEAR_DB,
+            floor, contrast,
+        ),
+        hitGapMs = hitGapMs,
+        strengthAxis = strengthAxis,
     )
 }
 
@@ -88,6 +107,13 @@ object AppSettings {
             swapMotors = p.getBoolean("swapMotors", false),
             overlay = p.getBoolean("overlay", false),
             engineVolume = p.getFloat("engineVolume", 0.1f).coerceIn(0f, 0.5f),
+            rumble = p.getFloat("rumble", 1f).coerceIn(0f, 2f),
+            perceptualCurve = p.getBoolean("perceptualCurve", true),
+            floor = p.getFloat("floor", 0.25f).coerceIn(0f, 0.6f),
+            contrast = p.getFloat("contrast", 1f).coerceIn(0.5f, 3f),
+            hitGapMs = p.getInt("hitGapMs", 30).coerceIn(0, 200),
+            strengthAxis = runCatching { app.soundalive.core.StrengthAxis.valueOf(p.getString("strengthAxis", "AMPLITUDE")!!) }
+                .getOrDefault(app.soundalive.core.StrengthAxis.AMPLITUDE),
         )
     }
 
@@ -110,6 +136,12 @@ object AppSettings {
             ?.putBoolean("swapMotors", s.swapMotors)
             ?.putBoolean("overlay", s.overlay)
             ?.putFloat("engineVolume", s.engineVolume)
+            ?.putFloat("rumble", s.rumble)
+            ?.putBoolean("perceptualCurve", s.perceptualCurve)
+            ?.putFloat("floor", s.floor)
+            ?.putFloat("contrast", s.contrast)
+            ?.putInt("hitGapMs", s.hitGapMs)
+            ?.putString("strengthAxis", s.strengthAxis.name)
             ?.apply()
     }
 
@@ -132,7 +164,7 @@ object AppSettings {
     }
 
     /** 게임용: 효과음 위주, 대역 분담 */
-    fun applyGamePreset() = update { it.copy(mode = ModeChoice.BANDS, effectsOnly = true, effectsThresholdDb = 5f, enabled = true) }
+    fun applyGamePreset() = update { it.copy(mode = ModeChoice.BANDS, effectsOnly = true, effectsThresholdDb = 5f, rumble = it.rumble.coerceAtLeast(1f), enabled = true) }
 
     /** 음악용: 계속 깔리는 소리에도 반응, 대역 분담 */
     fun applyMusicPreset() = update { it.copy(mode = ModeChoice.BANDS, effectsOnly = false, enabled = true) }
