@@ -16,6 +16,8 @@ class HapticPipeline(
     bandChunkFrames: Int = 4,
     /** 기기가 알려 준 primitive 길이(없으면 기본값) */
     primitiveDurationsMs: Map<PrimitiveKind, Long> = PrimitiveKind.entries.associateWith { it.defaultDurationMs },
+    /** 모터가 세기(진폭) 제어를 못 하면 소리 크기 그대로 방식은 세기를 켜진 시간 비율로 나타낸다 */
+    val amplitudeControl: Boolean = true,
 ) {
     data class Step(val index: Long, val features: FrameFeatures, val frame: HapticFrame, val command: VibrationCommand?)
 
@@ -24,6 +26,13 @@ class HapticPipeline(
     val planner = VibrationPlanner(mode, frameMs, chunkFrames, minControlPointMs = minControlPointMs)
     val bandPlanner: BandPlanner? =
         if (mode == HapticMode.BANDS) BandPlanner(frameMs, bandChunkFrames, settings, primitiveDurationsMs) else null
+    val directPlanner: DirectPlanner? =
+        if (mode == HapticMode.DIRECT) DirectPlanner(frameMs, chunkFrames, settings) else null
+
+    /** 진폭 제어가 없는 기기의 소리 크기 그대로: 세기 → 60ms 중 켜진 시간 비율(상한 진폭으로) */
+    private val onOffEncoder: StrengthEncoder? =
+        if (mode == HapticMode.DIRECT && !amplitudeControl) StrengthEncoder(StrengthAxis.LENGTH).also { it.cap = settings.intensity } else null
+
     /** 세기 표현(0.4.2). 진폭 그대로면 명령을 바꾸지 않는다 */
     val encoder = StrengthEncoder().also { it.configure(settings); it.primitiveDurationsMs = primitiveDurationsMs }
     private var index = 0L
@@ -34,6 +43,8 @@ class HapticPipeline(
             mapper.settings = value
             bandPlanner?.settings = value
             encoder.configure(value)
+            directPlanner?.settings = value
+            onOffEncoder?.cap = value.intensity.coerceIn(0f, 1f)
         }
 
     var gainDb: Float
@@ -47,6 +58,14 @@ class HapticPipeline(
 
     private fun step(f: FrameFeatures): Step {
         val bp = bandPlanner
+        val dp = directPlanner
+        if (dp != null) {
+            val now = index * frameStepMs
+            val o = dp.process(f)
+            val enc = onOffEncoder
+            val cmd = if (enc == null) o.command else enc.encode(o.command, now)
+            return Step(index++, f, o.frame, cmd)
+        }
         return if (bp != null) {
             val now = index * frameStepMs
             val o = bp.process(f)
@@ -82,6 +101,6 @@ class HapticPipeline(
     }
 
     fun reset() {
-        extractor.reset(); mapper.reset(); planner.reset(); bandPlanner?.reset(); encoder.reset(); index = 0
+        extractor.reset(); mapper.reset(); planner.reset(); bandPlanner?.reset(); directPlanner?.reset(); encoder.reset(); index = 0
     }
 }

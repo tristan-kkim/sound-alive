@@ -82,14 +82,27 @@ fun QuickModeSection(report: VibratorReport, st: CaptureUiState) {
     val s by AppSettings.state.collectAsStateWithLifecycle()
     val engineOk = DeviceHapticEngine.isAvailable()
     Section("방식") {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { AppSettings.applyGamePreset() }) { Text("게임용") }
-            Button(onClick = { AppSettings.applyMusicPreset() }) { Text("음악용") }
+        val direct = AppSettings.resolveMode(report) == app.soundalive.core.HapticMode.DIRECT && !st.engineActive
+        Button(onClick = { AppSettings.applyDirectPreset() }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (direct) "소리 크기 그대로 사용 중" else "소리 크기 그대로 쓰기(권장)")
         }
-        Note("게임용: 대역 분담 + 효과음 위주(배경음악 거름) + 엔진·배기음 따라가기. 음악용: 대역 분담 + 계속 깔리는 소리에도 반응.")
+        Note("실제 소리 크기가 진동 세기가 됩니다. 같은 소리가 작아지면 약하게, 커지면 세게, 소리가 멎으면 바로 멈춥니다. 자동(기본값)도 이 방식입니다.")
+        if (s.mode == ModeChoice.DIRECT || (s.mode == ModeChoice.AUTO)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("반응 범위 ${s.directRangeDb.roundToInt()} dB", Modifier.width(170.dp))
+                Slider(value = s.directRangeDb, onValueChange = { v -> AppSettings.update { it.copy(directRangeDb = v) } }, valueRange = 18f..60f, modifier = Modifier.weight(1f))
+            }
+            Note("소리가 -6dBFS 이상이면 세기 상한, 그보다 반응 범위만큼 작으면 멈춥니다. 작은 소리까지 느끼려면 넓히고(진동이 잦아짐), 큰 소리만 느끼려면 좁힙니다. 전체를 키우려면 변환 설정의 감도를 올립니다. 효과음 위주는 이 방식에 적용되지 않습니다.")
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { AppSettings.applyGamePreset() }) { Text("게임용(대역 분담)") }
+            OutlinedButton(onClick = { AppSettings.applyMusicPreset() }) { Text("음악용(대역 분담)") }
+        }
+        Note("게임용: 대역 분담 + 효과음 위주(배경음악 거름) + 엔진·배기음 따라가기. 음악용: 대역 분담 + 계속 깔리는 소리에도 반응. 대역 분담은 최근 최대 크기에 맞춰 세기를 정하므로 소리 크기 차이가 덜 납니다.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
-                ModeChoice.BANDS to "대역 분담(새)",
+                ModeChoice.DIRECT to "소리 크기 그대로",
+                ModeChoice.BANDS to "대역 분담",
                 ModeChoice.DEVICE_ENGINE to "기기 햅틱 엔진",
                 ModeChoice.AMPLITUDE to "세기 파형(0.2.0)",
                 ModeChoice.AUTO to "자동",

@@ -41,11 +41,20 @@ data class HapticSettings(
     val hitGapMs: Int = 30,
     /** 세기를 무엇으로 나타낼지(0.4.2). 진폭 차이가 느껴지지 않는 기기에서 길이·펄스 수·종류로 바꾼다 */
     val strengthAxis: StrengthAxis = StrengthAxis.AMPLITUDE,
+    /** 소리 크기 그대로(0.4.3): 이 크기(dBFS) 이상이면 세기 상한 */
+    val directCeilDb: Float = -6f,
+    /** 소리 크기 그대로: 상한에서 이만큼(dB) 아래까지를 세기로 쓰고, 그 아래는 멈춤 */
+    val directRangeDb: Float = 42f,
+    /** 소리 크기 그대로: 소리가 줄 때 진동이 따라 주는 시간(ms) */
+    val directReleaseMs: Float = 40f,
 ) {
     fun sanitized() = copy(
         rumble = rumble.coerceIn(0f, 2f),
         curve = curve.sanitized(),
         hitGapMs = hitGapMs.coerceIn(0, 200),
+        directCeilDb = directCeilDb.coerceIn(-30f, 0f),
+        directRangeDb = directRangeDb.coerceIn(12f, 72f),
+        directReleaseMs = directReleaseMs.coerceIn(10f, 300f),
         intensity = intensity.coerceIn(0f, 1f),
         bassWeight = bassWeight.coerceIn(0f, 2f),
         transientWeight = transientWeight.coerceIn(0f, 2f),

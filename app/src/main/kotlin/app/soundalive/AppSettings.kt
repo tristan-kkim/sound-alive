@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 /** 진동 방식 선택. AUTO는 기기가 지원하는 것 중 가장 풍부한 방식을 고른다. */
 enum class ModeChoice(val label: String) {
     AUTO("자동"),
+    DIRECT("소리 크기 그대로"),
     BANDS("대역 분담"),
     DEVICE_ENGINE("기기 햅틱 엔진"),
     AMPLITUDE("세기 제어"),
@@ -59,6 +60,8 @@ data class UserSettings(
     val hitGapMs: Int = 30,
     /** 세기 표현(0.4.2): 진폭·길이·펄스 수·종류·혼합 */
     val strengthAxis: app.soundalive.core.StrengthAxis = app.soundalive.core.StrengthAxis.AMPLITUDE,
+    /** 소리 크기 그대로: 반응 범위(dB). 상한(-6dBFS)에서 이만큼 아래 소리까지 진동한다 */
+    val directRangeDb: Float = 42f,
 ) {
     fun hapticSettings() = HapticSettings(
         intensity = if (enabled) intensity else 0f,
@@ -74,6 +77,7 @@ data class UserSettings(
         ),
         hitGapMs = hitGapMs,
         strengthAxis = strengthAxis,
+        directRangeDb = directRangeDb,
     )
 }
 
@@ -114,6 +118,7 @@ object AppSettings {
             hitGapMs = p.getInt("hitGapMs", 30).coerceIn(0, 200),
             strengthAxis = runCatching { app.soundalive.core.StrengthAxis.valueOf(p.getString("strengthAxis", "AMPLITUDE")!!) }
                 .getOrDefault(app.soundalive.core.StrengthAxis.AMPLITUDE),
+            directRangeDb = p.getFloat("directRangeDb", 42f).coerceIn(12f, 72f),
         )
     }
 
@@ -142,10 +147,13 @@ object AppSettings {
             ?.putFloat("contrast", s.contrast)
             ?.putInt("hitGapMs", s.hitGapMs)
             ?.putString("strengthAxis", s.strengthAxis.name)
+            ?.putFloat("directRangeDb", s.directRangeDb)
             ?.apply()
     }
 
+    // 자동(기본값)은 0.4.3부터 소리 크기 그대로. 사용자가 직접 고른 방식은 그대로 둔다.
     fun resolveMode(caps: app.soundalive.haptics.VibratorReport): HapticMode = when (current.mode) {
+        ModeChoice.DIRECT -> HapticMode.DIRECT
         ModeChoice.AMPLITUDE -> HapticMode.AMPLITUDE
         // 기기 햅틱 엔진을 쓸 수 없을 때 진동은 대역 분담으로 낸다
         ModeChoice.BANDS, ModeChoice.DEVICE_ENGINE -> if (caps.hasAmplitudeControl) HapticMode.BANDS else HapticMode.ON_OFF
@@ -156,12 +164,11 @@ object AppSettings {
             caps.envelopeSupported -> HapticMode.ENVELOPE
             else -> HapticMode.AMPLITUDE
         }
-        ModeChoice.AUTO -> when {
-            caps.envelopeSupported -> HapticMode.ENVELOPE
-            caps.hasAmplitudeControl -> HapticMode.BANDS
-            else -> HapticMode.ON_OFF
-        }
+        ModeChoice.AUTO -> HapticMode.DIRECT
     }
+
+    /** 소리 크기 그대로: 실제 소리 크기 → 진동 세기. 세기 상한·감도는 그대로 둔다 */
+    fun applyDirectPreset() = update { it.copy(mode = ModeChoice.DIRECT, enabled = true) }
 
     /** 게임용: 효과음 위주, 대역 분담 */
     fun applyGamePreset() = update { it.copy(mode = ModeChoice.BANDS, effectsOnly = true, effectsThresholdDb = 5f, rumble = it.rumble.coerceAtLeast(1f), enabled = true) }

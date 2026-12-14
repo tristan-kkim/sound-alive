@@ -21,6 +21,9 @@ enum class HapticMode {
 
     /** 대역 분담(세기 제어 모터 + primitive): 저음은 세기 파형, 충격과 중·고음은 primitive. [BandPlanner] */
     BANDS,
+
+    /** 소리 크기 그대로(0.4.3): 전 대역 dB를 적응 없이 세기로. [DirectPlanner] */
+    DIRECT,
 }
 
 data class EnvelopePoint(val intensity: Float, val sharpness: Float, val durationMs: Long)

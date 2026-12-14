@@ -47,6 +47,8 @@ data class FrameFeatures(
     val lowMidForeground: Float = 0f,
     val midForeground: Float = 0f,
     val highForeground: Float = 0f,
+    /** 전 대역 크기(dBFS, 감도 포함). 소리 크기 그대로 방식이 그대로 쓴다(0.4.3). */
+    val levelDb: Float = -180f,
 )
 
 /**
@@ -242,6 +244,7 @@ class FeatureExtractor(
             bassDb = bassDb, lowMidDb = lmDb, midDb = midDb, highDb = highDb,
             bassOnset = bassOnset, lowMidOnset = lmOnset, midOnset = midOnset, highOnset = highOnset,
             lowMidForeground = lmFg, midForeground = midFg, highForeground = highFg,
+            levelDb = db,
         )
         clearAccum()
         return f

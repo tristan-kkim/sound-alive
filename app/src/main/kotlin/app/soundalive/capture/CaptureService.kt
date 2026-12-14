@@ -331,6 +331,7 @@ class CaptureService : Service() {
             chunkFrames = (settings.chunkMs / 10).coerceIn(1, 10),
             minControlPointMs = report.envelopeMinControlPointMs ?: 10,
             primitiveDurationsMs = AppSettings.primitiveDurations(report),
+            amplitudeControl = report.hasAmplitudeControl,
         ).apply { gainDb = settings.gainDb; effectsThresholdDb = settings.effectsThresholdDb }
         var pipeline = newPipeline()
         // 10ms 분량(스테레오 16비트)씩 읽는다.
