@@ -21,6 +21,12 @@ enum class HapticMode {
 
     /** 대역 분담(세기 제어 모터 + primitive): 저음은 세기 파형, 충격과 중·고음은 primitive. [BandPlanner] */
     BANDS,
+
+    /** 소리 크기 그대로(0.4.3): 전 대역 dB를 적응 없이 세기로. [DirectPlanner] */
+    DIRECT,
+
+    /** 음높이로 구분(0.4.4): 음높이 → 펄스 간격, 크기 → 세기. [PitchPlanner] */
+    PITCH,
 }
 
 data class EnvelopePoint(val intensity: Float, val sharpness: Float, val durationMs: Long)
@@ -49,6 +55,14 @@ sealed class VibrationCommand {
 
     /** Composition primitive 하나. scale은 0..세기 상한. [band]: 0 저음, 1 중음, 2 고음 */
     data class Primitive(val kind: PrimitiveKind, val scale: Float, val band: Int) : VibrationCommand()
+
+    /**
+     * primitive 여러 개를 이어서(0.4.2 세기 표현: 횟수·종류). [Part.delayMs]는 앞 primitive가 끝난 뒤 쉬는 시간.
+     * scale은 0..세기 상한.
+     */
+    data class Composition(val parts: List<Part>) : VibrationCommand() {
+        data class Part(val kind: PrimitiveKind, val scale: Float, val delayMs: Int)
+    }
 
     data object Stop : VibrationCommand()
 }

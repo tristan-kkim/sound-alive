@@ -29,7 +29,7 @@ class BandPlannerTest {
         return o
     }
 
-    private fun run(x: FloatArray, s: HapticSettings = HapticSettings(effectsOnly = false)) =
+    private fun run(x: FloatArray, s: HapticSettings = HapticSettings(effectsOnly = false, curve = IntensityCurve(IntensityCurve.Kind.LINEAR_DB))) =
         HapticPipeline(sr, HapticMode.BANDS, s).processAll(x)
 
     private fun prims(steps: List<HapticPipeline.Step>) = steps.mapNotNull { it.command as? VibrationCommand.Primitive }

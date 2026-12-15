@@ -70,6 +70,85 @@ object TestVibrations {
             .build()
     }
 
+    // ---- 체감 시험 패턴(0.4.0) ----
+    // 변환을 거치지 않고 모터에 바로 넣는 값이다. 여기서도 차이가 안 느껴지면 기기(모터·시스템 진동 세기 설정) 한계,
+    // 여기서는 느껴지는데 앱 변환에서 안 느껴지면 변환 쪽 문제로 나눈다.
+
+    private fun amp255(level: Float) = (level.coerceIn(0f, 1f) * cap() * 255).roundToInt().coerceIn(1, 255)
+
+    /** 약·중·강 세기 파형: 각 [onMs] 켜고 [offMs] 쉬기, 두 번 반복 */
+    fun steps(levels: List<Float>, onMs: Long = 150, offMs: Long = 450, repeats: Int = 2): VibrationEffect {
+        val t = ArrayList<Long>(); val a = ArrayList<Int>()
+        t.add(0); a.add(0)
+        repeat(repeats) { levels.forEach { lv -> t.add(onMs); a.add(amp255(lv)); t.add(offMs); a.add(0) } }
+        return VibrationEffect.createWaveform(t.toLongArray(), a.toIntArray(), -1)
+    }
+
+    /** 0에서 100%까지 [ms] 동안 20단계로 올리기. 처음 느껴지는 지점이 모터의 하한이다 */
+    fun ramp(ms: Long = 4000): VibrationEffect {
+        val n = 20
+        val t = LongArray(n) { ms / n }
+        val a = IntArray(n) { amp255((it + 1) / n.toFloat()) }
+        return VibrationEffect.createWaveform(t, a, -1)
+    }
+
+    /** 같은 primitive를 약·중·강 scale로 [gapMs] 간격, 두 번 반복 */
+    @RequiresApi(30)
+    fun primitiveSteps(id: Int, levels: List<Float>, gapMs: Int = 450): VibrationEffect {
+        val c = VibrationEffect.startComposition()
+        var first = true
+        repeat(2) { levels.forEach { lv -> c.addPrimitive(id, (lv * cap()).coerceIn(0.01f, 1f), if (first) 0 else gapMs); first = false } }
+        return c.compose()
+    }
+
+    /** 여러 primitive를 번갈아(같은 세기) [gapMs] 간격, 두 번 반복 */
+    @RequiresApi(30)
+    fun alternate(ids: List<Int>, gapMs: Int = 450): VibrationEffect {
+        val c = VibrationEffect.startComposition()
+        var first = true
+        repeat(2) { ids.forEach { id -> c.addPrimitive(id, cap().coerceAtLeast(0.05f), if (first) 0 else gapMs); first = false } }
+        return c.compose()
+    }
+
+    /** 같은 primitive를 간격 300 → 150 → 80 → 40 → 20ms로 줄이며. 어디서부터 하나로 뭉치는지 본다 */
+    @RequiresApi(30)
+    fun spacing(id: Int): VibrationEffect {
+        val c = VibrationEffect.startComposition()
+        c.addPrimitive(id, cap().coerceAtLeast(0.05f), 0)
+        listOf(300, 150, 80, 40, 20).forEach { g -> repeat(3) { c.addPrimitive(id, cap().coerceAtLeast(0.05f), g) } }
+        return c.compose()
+    }
+
+    /** 소리 크기 0, -10, -20dB를 곡선으로 옮긴 세기(세기 파형). 0.3.0 곡선과 지금 곡선을 비교한다 */
+    fun curveSteps(curve: app.soundalive.core.IntensityCurve): VibrationEffect = steps(listOf(-20f, -10f, 0f).map { curve.map(it) })
+
+    // ---- 세기 표현 비교(0.4.2) ----
+    // 변환과 같은 계산(StrengthEncoder)으로 약·중·강을 만든다. 손으로 가장 잘 구분되는 줄을 변환 설정의 '세기 표현'으로 고른다.
+
+    val COMPARE_LEVELS = listOf(0.3f, 0.6f, 1f)
+
+    /** (시작 시각 ms, 명령) 목록. 타격 약·중·강을 700ms 간격으로 두 번 */
+    fun axisHits(axis: app.soundalive.core.StrengthAxis, kind: app.soundalive.core.PrimitiveKind = app.soundalive.core.PrimitiveKind.THUD): List<Pair<Long, app.soundalive.core.VibrationCommand>> {
+        val enc = app.soundalive.core.StrengthEncoder(axis).also { it.cap = cap() }
+        val out = ArrayList<Pair<Long, app.soundalive.core.VibrationCommand>>()
+        var t = 0L
+        repeat(2) { COMPARE_LEVELS.forEach { lv -> enc.hit(kind, lv)?.let { out += t to it }; t += 700 } }
+        return out
+    }
+
+    /** 이어지는 진동 약·중·강: 각 900ms 켜고 400ms 쉬기 */
+    fun axisContinuous(axis: app.soundalive.core.StrengthAxis): List<Pair<Long, app.soundalive.core.VibrationCommand>> {
+        val out = ArrayList<Pair<Long, app.soundalive.core.VibrationCommand>>()
+        var t = 0L
+        COMPARE_LEVELS.forEach { lv ->
+            val enc = app.soundalive.core.StrengthEncoder(axis).also { it.cap = cap() }
+            val amp = (lv * cap() * 255).roundToInt().coerceIn(1, 255)
+            enc.encode(app.soundalive.core.VibrationCommand.Waveform(longArrayOf(900), intArrayOf(amp)), t)?.let { out += t to it }
+            t += 1300
+        }
+        return out
+    }
+
     fun supportsFrequencyTests(r: VibratorReport) =
         Build.VERSION.SDK_INT >= 36 && r.envelopeSupported && r.frequency != null
 }

@@ -1,0 +1,128 @@
+package app.soundalive.core
+
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+/**
+ * 음높이로 구분(0.4.4): 소리의 음높이를 진동이 되풀이되는 간격으로, 소리 크기를 진동 세기로 옮긴다.
+ *
+ * 관계(고정, 적응 없음):
+ * - 음높이 위치 p = log2(f / 50Hz) / log2(1200Hz / 50Hz)  (0..1, 한 옥타브 ≈ 0.22)
+ * - 펄스 간격 T = 250ms × (40/250)^p. 낮은음일수록 느리게, 높은음일수록 빠르게 되풀이한다.
+ *   50Hz 이하 250ms(초당 4번) · 110Hz 158ms · 220Hz 106ms · 440Hz 71ms · 880Hz 48ms · 1200Hz 이상 40ms(초당 25번).
+ *   한 옥타브 올라가면 간격이 약 0.67배.
+ * - 펄스 하나의 길이 = 간격의 40%(15~50ms). 낮은음은 길고 굵게, 높은음은 짧고 촘촘하게.
+ * - 세기 = 소리 크기 그대로(0.4.3)와 같은 dB 직선(상한 -6dBFS, 반응 범위 아래는 멈춤) × 세기 상한.
+ *   같은 크기면 음높이가 달라도 세기는 같고 간격만 다르다. 같은 음높이면 크기가 달라도 간격은 같고 세기만 다르다.
+ *
+ * 소리 종류별 처리:
+ * - 무음(반응 범위 아래): 새 펄스를 내지 않고, 울리는 중인 펄스가 있으면 바로 멈춘다. 다음 소리의 첫 펄스는 바로 낸다.
+ * - 잡음(음높이가 뚜렷하지 않음, [PitchTracker.TONAL_MIN] 아래): 대역 에너지 무게중심(저음 위주 0 ~ 고음 위주 1)을
+ *   음높이 위치 대신 쓴다. 저음 잡음(폭발·엔진)은 느리게, 쉭 하는 고음 잡음은 빠르게.
+ * - 복합음: [PitchTracker]가 고른 가장 뚜렷한 공통 주기를 쓴다. 최근 세 번의 추정값 가운데값을 쓰고
+ *   [SMOOTH_MS]로 부드럽게 따라가 화음·배음 사이를 오가며 간격이 흔들리지 않게 한다.
+ *
+ * 명령: 펄스가 시작하는 10ms 구간에서만 "쉼(구간 안 위치) + 펄스" 파형 하나를 보낸다. 사이에는 아무것도 보내지 않아
+ * 앞 펄스를 끊지 않는다. 펄스 위상은 누적하므로 음높이가 바뀌어도 간격이 튀지 않는다.
+ * 진폭 제어가 없는 모터는 세기 대신 켜짐/꺼짐만 나지만 간격(음높이)은 그대로 전달된다.
+ */
+class PitchPlanner(
+    private val frameMs: Int = 10,
+    settings: HapticSettings = HapticSettings(),
+) {
+    var settings: HapticSettings = settings.sanitized()
+        set(value) { field = value.sanitized() }
+
+    private var phase = 1f
+    private var smoothed = -1f
+    private val history = FloatArray(3)
+    private var historyCount = 0
+    private var pulseRemainingMs = 0
+    private var silent = true
+
+    /** 지금 펄스 간격(ms)과 음높이 위치(0..1). 화면 표시용 */
+    var periodMs: Float = 0f
+        private set
+    var position: Float = 0f
+        private set
+
+    data class Out(val frame: HapticFrame, val command: VibrationCommand?)
+
+    fun process(f: FrameFeatures): Out {
+        val s = settings
+        val cap = s.intensity.coerceIn(0f, 1f)
+        val loud = loudnessTarget(f.levelDb, s)
+        pulseRemainingMs = (pulseRemainingMs - frameMs).coerceAtLeast(0)
+        if (loud <= 0f || cap <= 0f) {
+            val cmd = if (pulseRemainingMs > 0) VibrationCommand.Stop else null
+            pulseRemainingMs = 0
+            silent = true; phase = 1f; historyCount = 0; smoothed = -1f; periodMs = 0f
+            return Out(HapticFrame(0f, 0f, false, 0f, pan = f.pan), cmd)
+        }
+        val raw = if (f.f0Hz > 0f && f.tonality >= PitchTracker.TONAL_MIN) position(f.f0Hz) else f.pitch.coerceIn(0f, 1f)
+        val p = smoothPosition(raw)
+        position = p
+        val period = periodFor(p)
+        periodMs = period
+        val amplitude = loud * cap
+        val hf = HapticFrame(amplitude, 0f, false, 0f, pitch = p, pan = f.pan)
+
+        // 이 구간(frameMs) 안에서 펄스가 시작하는지 본다. 소리가 막 시작하면 바로 첫 펄스.
+        val untilOnset = if (silent) 0f else (1f - phase) * period
+        silent = false
+        if (untilOnset >= frameMs) {
+            phase += frameMs / period
+            return Out(hf, null)
+        }
+        val delay = untilOnset.roundToInt().coerceIn(0, frameMs - 1)
+        phase = ((frameMs - untilOnset) / period).coerceIn(0f, 1f)
+        val on = pulseLengthMs(period)
+        val amp = DirectPlanner.toAmp(amplitude)
+        val pan = if (s.spatial) f.pan.coerceIn(-1f, 1f) else 0f
+        val cmd = if (delay > 0) VibrationCommand.Waveform(longArrayOf(delay.toLong(), on.toLong()), intArrayOf(0, amp), pan)
+        else VibrationCommand.Waveform(longArrayOf(on.toLong()), intArrayOf(amp), pan)
+        pulseRemainingMs = delay + on
+        return Out(hf, cmd)
+    }
+
+    private fun smoothPosition(raw: Float): Float {
+        history[historyCount % 3] = raw
+        historyCount++
+        val med = if (historyCount < 3) raw else {
+            val a = history[0]; val b = history[1]; val c = history[2]
+            maxOf(minOf(a, b), minOf(maxOf(a, b), c))
+        }
+        smoothed = if (smoothed < 0f) med else smoothed + (med - smoothed) * (1f - exp(-frameMs / SMOOTH_MS))
+        return smoothed
+    }
+
+    fun reset() {
+        phase = 1f; smoothed = -1f; historyCount = 0; pulseRemainingMs = 0; silent = true; periodMs = 0f; position = 0f
+    }
+
+    companion object {
+        const val LOW_HZ = 50.0
+        const val HIGH_HZ = 1200.0
+        const val PERIOD_LOW_MS = 250f
+        const val PERIOD_HIGH_MS = 40f
+        const val SMOOTH_MS = 40f
+
+        /** 주파수 → 음높이 위치 0..1(로그, 50Hz = 0, 1200Hz = 1) */
+        fun position(hz: Float): Float =
+            if (hz <= 0f) 0f else (ln(hz / LOW_HZ) / ln(HIGH_HZ / LOW_HZ)).toFloat().coerceIn(0f, 1f)
+
+        /** 음높이 위치 → 펄스 간격(ms) */
+        fun periodFor(p: Float): Float = PERIOD_LOW_MS * (PERIOD_HIGH_MS / PERIOD_LOW_MS).pow(p.coerceIn(0f, 1f))
+
+        fun pulseLengthMs(period: Float): Int = (period * 0.4f).roundToInt().coerceIn(15, 50)
+
+        /** 소리 크기 그대로와 같은 dB 직선 */
+        fun loudnessTarget(db: Float, s: HapticSettings): Float {
+            val floor = s.directCeilDb - s.directRangeDb
+            if (db <= floor) return 0f
+            return ((db - floor) / s.directRangeDb).coerceIn(0f, 1f)
+        }
+    }
+}

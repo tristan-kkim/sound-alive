@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 진단 화면의 '실제 진동 측정': 가속도계를 200Hz보다 빠르게 읽는다(Android 12+). 일반 권한이라 묻지 않는다. -->
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     <!-- AudioPlaybackCapture에 필요하다(마이크를 쓰지는 않는다). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

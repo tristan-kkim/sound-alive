@@ -73,6 +73,7 @@ class TestSoundPlayer(private val context: Context) {
             chunkFrames = (settings.chunkMs / 10).coerceIn(1, 10),
             minControlPointMs = report.envelopeMinControlPointMs ?: 10,
             primitiveDurationsMs = AppSettings.primitiveDurations(report),
+            amplitudeControl = report.hasAmplitudeControl,
         ).apply { gainDb = settings.gainDb; effectsThresholdDb = settings.effectsThresholdDb }
         val steps = pipeline.processStereoAll(stereo + FloatArray(sr))
         val frameSize = pipeline.extractor.frameSize
