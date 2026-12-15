@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 enum class ModeChoice(val label: String) {
     AUTO("자동"),
     DIRECT("소리 크기 그대로"),
+    PITCH("음높이로 구분"),
     BANDS("대역 분담"),
     DEVICE_ENGINE("기기 햅틱 엔진"),
     AMPLITUDE("세기 제어"),
@@ -154,6 +155,8 @@ object AppSettings {
     // 자동(기본값)은 0.4.3부터 소리 크기 그대로. 사용자가 직접 고른 방식은 그대로 둔다.
     fun resolveMode(caps: app.soundalive.haptics.VibratorReport): HapticMode = when (current.mode) {
         ModeChoice.DIRECT -> HapticMode.DIRECT
+        // 펄스 간격으로 음높이를 내므로 진폭 제어가 없는 모터에서도 그대로 쓴다
+        ModeChoice.PITCH -> HapticMode.PITCH
         ModeChoice.AMPLITUDE -> HapticMode.AMPLITUDE
         // 기기 햅틱 엔진을 쓸 수 없을 때 진동은 대역 분담으로 낸다
         ModeChoice.BANDS, ModeChoice.DEVICE_ENGINE -> if (caps.hasAmplitudeControl) HapticMode.BANDS else HapticMode.ON_OFF
@@ -169,6 +172,9 @@ object AppSettings {
 
     /** 소리 크기 그대로: 실제 소리 크기 → 진동 세기. 세기 상한·감도는 그대로 둔다 */
     fun applyDirectPreset() = update { it.copy(mode = ModeChoice.DIRECT, enabled = true) }
+
+    /** 음높이로 구분(0.4.4): 낮은음은 느린 펄스, 높은음은 빠른 펄스. 세기는 소리 크기. 세기 상한·감도·반응 범위는 그대로 */
+    fun applyPitchPreset() = update { it.copy(mode = ModeChoice.PITCH, enabled = true) }
 
     /** 게임용: 효과음 위주, 대역 분담 */
     fun applyGamePreset() = update { it.copy(mode = ModeChoice.BANDS, effectsOnly = true, effectsThresholdDb = 5f, rumble = it.rumble.coerceAtLeast(1f), enabled = true) }

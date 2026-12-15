@@ -49,6 +49,10 @@ data class FrameFeatures(
     val highForeground: Float = 0f,
     /** 전 대역 크기(dBFS, 감도 포함). 소리 크기 그대로 방식이 그대로 쓴다(0.4.3). */
     val levelDb: Float = -180f,
+    /** 음높이(기본 주파수, Hz). 음높이가 없는 소리(잡음·무음)나 추정을 끈 방식은 0(0.4.4, [PitchTracker]) */
+    val f0Hz: Float = 0f,
+    /** 음이 뚜렷한 정도(0..1). 순음·악기음 0.9 이상, 잡음 0.5 아래 */
+    val tonality: Float = 0f,
 )
 
 /**
@@ -101,6 +105,11 @@ class FeatureExtractor(
     private var bgMidPow = 0.0
     private var bgHighPow = 0.0
 
+    /** 음높이 추정. 계산이 들어서 음높이 방식에서만 켠다(0.4.4) */
+    var pitchTracking: Boolean = false
+        set(value) { field = value; pitchTracker = if (value) PitchTracker(sampleRate) else null }
+    private var pitchTracker: PitchTracker? = null
+
     /** dB 보정(감도). 양수면 작은 소리도 크게 본다. */
     var gainDb: Float = 0f
 
@@ -142,6 +151,7 @@ class FeatureExtractor(
         val ar = if (r < 0) -r else r
         val ax = max(al, ar)
         if (ax > peak) peak = ax
+        pitchTracker?.push(x)
         pos++
         if (pos == frameSize) out(finishFrame())
     }
@@ -163,6 +173,7 @@ class FeatureExtractor(
         clearAccum()
         listOf(recentDb, recentBassDb, recentLmDb, recentMidDb, recentHighDb).forEach { it.fill(floorDb) }
         recentPos = 0
+        pitchTracker?.reset()
         bgPow = 0.0; bgBassPow = 0.0; bgLmPow = 0.0; bgMidPow = 0.0; bgHighPow = 0.0
     }
 
@@ -245,6 +256,8 @@ class FeatureExtractor(
             bassOnset = bassOnset, lowMidOnset = lmOnset, midOnset = midOnset, highOnset = highOnset,
             lowMidForeground = lmFg, midForeground = midFg, highForeground = highFg,
             levelDb = db,
+            f0Hz = pitchTracker?.let { it.analyze(); it.hz } ?: 0f,
+            tonality = pitchTracker?.tonality ?: 0f,
         )
         clearAccum()
         return f

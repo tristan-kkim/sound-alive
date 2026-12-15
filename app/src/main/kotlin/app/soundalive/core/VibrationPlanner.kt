@@ -24,6 +24,9 @@ enum class HapticMode {
 
     /** 소리 크기 그대로(0.4.3): 전 대역 dB를 적응 없이 세기로. [DirectPlanner] */
     DIRECT,
+
+    /** 음높이로 구분(0.4.4): 음높이 → 펄스 간격, 크기 → 세기. [PitchPlanner] */
+    PITCH,
 }
 
 data class EnvelopePoint(val intensity: Float, val sharpness: Float, val durationMs: Long)

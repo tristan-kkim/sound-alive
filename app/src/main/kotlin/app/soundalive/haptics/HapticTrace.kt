@@ -17,8 +17,8 @@ object HapticTrace {
         if (t0 < 0) t0 = nowMs
         if (rows.size >= CAP) rows.removeFirst()
         rows.addLast(
-            "%d,%.1f,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%.3f,%s".format(
-                nowMs - t0, f.bassDb, f.lowMidDb, f.midDb, f.highDb, f.bassOnset, maxOf(f.lowMidOnset, f.midOnset), f.highOnset, amplitude, command,
+            "%d,%.1f,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f,%.0f,%.2f,%.3f,%s".format(
+                nowMs - t0, f.bassDb, f.lowMidDb, f.midDb, f.highDb, f.bassOnset, maxOf(f.lowMidOnset, f.midOnset), f.highOnset, f.f0Hz, f.tonality, amplitude, command,
             ),
         )
     }
@@ -28,7 +28,7 @@ object HapticTrace {
 
     @Synchronized
     fun csv(): String = buildString {
-        appendLine("ms,bass_db,lowmid_db,mid_db,high_db,bass_onset,mid_onset,high_onset,amplitude,command")
+        appendLine("ms,bass_db,lowmid_db,mid_db,high_db,bass_onset,mid_onset,high_onset,f0_hz,tonality,amplitude,command")
         rows.forEach { appendLine(it) }
     }
 

@@ -87,12 +87,21 @@ fun QuickModeSection(report: VibratorReport, st: CaptureUiState) {
             Text(if (direct) "소리 크기 그대로 사용 중" else "소리 크기 그대로 쓰기(권장)")
         }
         Note("실제 소리 크기가 진동 세기가 됩니다. 같은 소리가 작아지면 약하게, 커지면 세게, 소리가 멎으면 바로 멈춥니다. 자동(기본값)도 이 방식입니다.")
-        if (s.mode == ModeChoice.DIRECT || (s.mode == ModeChoice.AUTO)) {
+        val pitchOn = AppSettings.resolveMode(report) == app.soundalive.core.HapticMode.PITCH && !st.engineActive
+        OutlinedButton(onClick = { AppSettings.applyPitchPreset() }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (pitchOn) "음높이로 구분 사용 중" else "음높이로 구분하기(시험)")
+        }
+        Note("음높이가 진동이 되풀이되는 간격이 됩니다. 낮은음은 느리고 굵게(50Hz 이하 초당 4번), 높은음은 빠르고 촘촘하게(1200Hz 이상 초당 25번), 한 옥타브마다 간격이 약 2/3로 줄어듭니다. 세기는 소리 크기 그대로와 같이 소리 크기를 따르고, 소리가 멎으면 바로 멈춥니다. 음높이가 없는 잡음은 저음 위주일수록 느리게, 고음 위주일수록 빠르게 냅니다.")
+        if (pitchOn) {
+            KeyValue("지금 음높이", if (st.pitchHz > 0f) "%.0f Hz(뚜렷함 %.0f%%)".format(st.pitchHz, st.tonality * 100) else if (st.pitchPeriodMs > 0f) "잡음(음높이 없음)" else "-")
+            KeyValue("펄스 간격", if (st.pitchPeriodMs > 0f) "%.0f ms(초당 %.1f번)".format(st.pitchPeriodMs, 1000f / st.pitchPeriodMs) else "-")
+        }
+        if (s.mode == ModeChoice.DIRECT || s.mode == ModeChoice.AUTO || s.mode == ModeChoice.PITCH) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("반응 범위 ${s.directRangeDb.roundToInt()} dB", Modifier.width(170.dp))
                 Slider(value = s.directRangeDb, onValueChange = { v -> AppSettings.update { it.copy(directRangeDb = v) } }, valueRange = 18f..60f, modifier = Modifier.weight(1f))
             }
-            Note("소리가 -6dBFS 이상이면 세기 상한, 그보다 반응 범위만큼 작으면 멈춥니다. 작은 소리까지 느끼려면 넓히고(진동이 잦아짐), 큰 소리만 느끼려면 좁힙니다. 전체를 키우려면 변환 설정의 감도를 올립니다. 효과음 위주는 이 방식에 적용되지 않습니다.")
+            Note("소리가 -6dBFS 이상이면 세기 상한, 그보다 반응 범위만큼 작으면 멈춥니다. 작은 소리까지 느끼려면 넓히고(진동이 잦아짐), 큰 소리만 느끼려면 좁힙니다. 전체를 키우려면 변환 설정의 감도를 올립니다. 효과음 위주는 이 방식(음높이로 구분 포함)에 적용되지 않습니다.")
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { AppSettings.applyGamePreset() }) { Text("게임용(대역 분담)") }
@@ -102,6 +111,7 @@ fun QuickModeSection(report: VibratorReport, st: CaptureUiState) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
                 ModeChoice.DIRECT to "소리 크기 그대로",
+                ModeChoice.PITCH to "음높이로 구분",
                 ModeChoice.BANDS to "대역 분담",
                 ModeChoice.DEVICE_ENGINE to "기기 햅틱 엔진",
                 ModeChoice.AMPLITUDE to "세기 파형(0.2.0)",

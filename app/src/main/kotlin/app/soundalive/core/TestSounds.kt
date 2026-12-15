@@ -20,6 +20,8 @@ enum class TestSound(val label: String, val description: String) {
     PITCH_STEPS("음높이 계단", "60Hz → 150 → 400 → 1000 → 3000Hz 짧은 음, 낮은 것부터 높은 것까지"),
     LEFT_RIGHT("좌우", "왼쪽 발소리 셋, 오른쪽 발소리 셋, 왼쪽 총성, 오른쪽 총성(스테레오)"),
     MUSIC_AND_EFFECTS("음악+효과음", "계속 깔리는 화음·베이스 위로 2초, 3.5초에 타격과 폭발"),
+    PITCH_SAME_LEVEL("같은 크기 다른 음높이", "같은 크기(-16dBFS)의 80 → 160 → 320 → 640 → 1000Hz 음을 0.8초씩. 음높이로 구분 방식에서 간격만 달라져야 함"),
+    LEVEL_SAME_PITCH("같은 음높이 다른 크기", "220Hz 음을 -6 → -16 → -26dBFS로 0.8초씩. 음높이로 구분 방식에서 세기만 달라져야 함"),
     ;
 
     /** 모노 표본. 스테레오로 만든 소리는 좌우를 섞는다. */
@@ -53,6 +55,29 @@ class TestSoundSynth(private val sr: Int) {
         TestSound.PITCH_STEPS -> pitchSteps()
         TestSound.LEFT_RIGHT -> render(TestSound.FOOTSTEPS) // 모노로 부를 때(쓰이지 않음)
         TestSound.MUSIC_AND_EFFECTS -> musicAndEffects()
+        TestSound.PITCH_SAME_LEVEL -> toneSequence(listOf(80.0, 160.0, 320.0, 640.0, 1000.0).map { it to -16.0 })
+        TestSound.LEVEL_SAME_PITCH -> toneSequence(listOf(-6.0, -16.0, -26.0).map { 220.0 to it })
+    }
+
+    /**
+     * 악기 같은 음(기본음 + 2·3배음, 10ms 올림·내림)을 0.8초씩, 사이 0.3초 쉼. 크기는 RMS dBFS 그대로(정규화하지 않음).
+     */
+    fun toneSequence(notes: List<Pair<Double, Double>>, noteSec: Double = 0.8, gapSec: Double = 0.3): FloatArray {
+        val one = (noteSec * sr).toInt()
+        val step = ((noteSec + gapSec) * sr).toInt()
+        val out = FloatArray(step * notes.size + sr / 5)
+        // 1 : 0.5 : 0.25 배음의 RMS = sqrt((1 + 0.25 + 0.0625) / 2)
+        val rawRms = kotlin.math.sqrt((1 + 0.25 + 0.0625) / 2)
+        notes.forEachIndexed { k, (hz, db) ->
+            val g = Math.pow(10.0, db / 20) / rawRms
+            for (i in 0 until one) {
+                val t = i.toDouble() / sr
+                val env = minOf(1.0, t / 0.01, (noteSec - t) / 0.01)
+                val v = sin(2 * PI * hz * t) + 0.5 * sin(2 * PI * 2 * hz * t) + 0.25 * sin(2 * PI * 3 * hz * t)
+                out[k * step + i] = (v * g * env).toFloat()
+            }
+        }
+        return out
     }
 
     /** 높이만 다른 짧은 음(빠른 시작, 0.3초 감쇠) 다섯 개. */
