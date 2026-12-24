@@ -25,13 +25,14 @@ class PitchModeTest {
     private fun run(m: FloatArray, rate: Int = sr, s: HapticSettings = settings, mode: HapticMode = HapticMode.PITCH, amplitudeControl: Boolean = true) =
         HapticPipeline(rate, mode, s, chunkFrames = 3, amplitudeControl = amplitudeControl).processStereoAll(stereo(m))
 
-    data class Pulse(val atMs: Int, val amp: Int)
+    data class Pulse(val atMs: Int, val amp: Int, val onMs: Int = 0)
 
     /** 펄스 명령 → (시작 시각, 진폭). 명령은 그 10ms 구간이 끝날 때 나간다고 본다 */
     private fun pulses(steps: List<HapticPipeline.Step>): List<Pulse> = steps.mapNotNull { st ->
         val c = st.command as? VibrationCommand.Waveform ?: return@mapNotNull null
         val start = (st.index * 10).toInt()
-        if (c.amplitudes.size == 2 && c.amplitudes[0] == 0) Pulse(start + c.timingsMs[0].toInt(), c.amplitudes[1]) else Pulse(start, c.amplitudes[0])
+        if (c.amplitudes.size == 2 && c.amplitudes[0] == 0) Pulse(start + c.timingsMs[0].toInt(), c.amplitudes[1], c.timingsMs[1].toInt())
+        else Pulse(start, c.amplitudes[0], c.timingsMs[0].toInt())
     }
 
     private fun median(v: List<Double>): Double = v.sorted().let { if (it.isEmpty()) Double.NaN else it[it.size / 2] }
@@ -114,21 +115,67 @@ class PitchModeTest {
     fun samePitchDifferentLevelChangesStrengthOnly() {
         val levels = listOf(-6.0, -16.0, -26.0, -36.0)
         val x = TestSoundSynth(sr).toneSequence(levels.map { 220.0 to it })
-        val ps = pulses(run(x))
-        line("## 같은 음높이(220Hz) 다른 크기")
-        line("| 크기 | 펄스 간격(ms) | 진폭(0..255) | 세기(0..1) |")
-        line("|---|---|---|---|")
-        val rows = levels.mapIndexed { k, db ->
-            val (gap, amp) = stats(ps, k * 1100 + 150, k * 1100 + 780)
-            line("| %.0f dBFS | %.0f | %.0f | %.2f |".format(db, gap, amp, amp / 255))
-            gap to amp
+        line("## 같은 음높이(220Hz) 다른 크기(0.4.5 강약)")
+        line("| 크기 | 세기 상한 | 펄스 간격(ms) | 진폭(0..255) | 펄스 길이(ms) | 진폭×길이 | 0.4.4 진폭 | 0.4.4 길이 | 진폭 제어 없음: 길이 |")
+        line("|---|---|---|---|---|---|---|---|---|")
+        for (cap in listOf(1f, 0.7f)) {
+            val st = HapticSettings(intensity = cap)
+            val ps = pulses(run(x, s = st))
+            val onOff = pulses(run(x, s = st, amplitudeControl = false))
+            val rows = levels.mapIndexed { k, db ->
+                val from = k * 1100 + 150; val to = k * 1100 + 780
+                val inside = ps.filter { it.atMs in from until to }
+                val (gap, amp) = stats(ps, from, to)
+                val on = median(inside.map { it.onMs.toDouble() })
+                val onNoAmp = median(onOff.filter { it.atMs in from until to }.map { it.onMs.toDouble() })
+                val loud = PitchPlanner.loudnessTarget(db.toFloat(), st)
+                val old = DirectPlanner.toAmp(loud * cap)
+                val oldOn = PitchPlanner.pulseLengthMs044(PitchPlanner.periodFor(PitchPlanner.position(220f)))
+                line("| %.0f dBFS | %.0f%% | %.0f | %.0f | %.0f | %.0f | %d | %d | %.0f |".format(db, cap * 100, gap, amp, on, amp * on, old, oldOn, onNoAmp))
+                listOf(gap, amp, on, onNoAmp)
+            }
+            val gaps = rows.map { it[0] }
+            assertTrue("같은 음높이면 간격 같음 $gaps", gaps.max() - gaps.min() <= 6.0)
+            rows.zipWithNext { a, b ->
+                assertTrue("작아지면 진폭 약해짐", b[1] < a[1] - 10)
+                assertTrue("작아지면 펄스 짧아짐", b[2] < a[2] - 5)
+                assertTrue("진폭 제어가 없어도 길이로 구분", b[3] < a[3] - 5)
+            }
+            // 안전: 세기 상한
+            assertTrue(ps.all { it.amp <= (255 * cap).toInt() + 1 })
+            // 강(−6)과 약(−36)의 진폭×길이 차이가 0.4.4(진폭만, 3.5배)보다 크게
+            val energy = rows.map { it[1] * it[2] }
+            assertTrue("강약 차이 ${energy.first() / energy.last()}", energy.first() / energy.last() > 8)
+            assertTrue("진폭 제어 없을 때 길이 차이", rows.first()[3] / rows.last()[3] >= 3)
         }
-        val gaps = rows.map { it.first }
-        assertTrue("같은 음높이면 간격 같음 $gaps", gaps.max() - gaps.min() <= 6.0)
-        rows.zipWithNext { a, b -> assertTrue("작아지면 약해짐", b.second < a.second - 40) }
-        // 10dB마다 반응 범위 42dB 기준 상한의 약 24%
-        rows.zipWithNext { a, b -> assertEquals(255 * 10.0 / 42, a.second - b.second, 8.0) }
         flush("pitch-level.md")
+    }
+
+    /**
+     * 진단(0.4.4 피드백 "세기가 전혀 안 느껴짐"): 기본 세기 상한 70%, 흔한 게임 소리 크기(-10/-20/-30dBFS)에서
+     * 자동(소리 크기 그대로)·0.4.4 음높이·0.4.5 음높이가 모터에 넣는 값. 높은음(880Hz)은 펄스가 짧아 차이가 더 작았다.
+     */
+    @Test
+    fun diagnosisAtDefaultCap() {
+        val st = HapticSettings(intensity = 0.7f)
+        line("## 진단: 세기 상한 70%(기본), 흔한 게임 소리 크기")
+        line("| 크기 | 자동(소리 크기 그대로) 진폭 | 0.4.4 220Hz 진폭/길이 | 0.4.4 880Hz 진폭/길이 | 0.4.5 220Hz 진폭/길이 | 0.4.5 880Hz 진폭/길이 |")
+        line("|---|---|---|---|---|---|")
+        val rows = listOf(-10f, -20f, -30f).map { db ->
+            val l = PitchPlanner.loudnessTarget(db, st)
+            val s2 = PitchPlanner.strengthOf(l)
+            val p220 = PitchPlanner.periodFor(PitchPlanner.position(220f)); val p880 = PitchPlanner.periodFor(PitchPlanner.position(880f))
+            val oldA = DirectPlanner.toAmp(l * 0.7f); val newA = DirectPlanner.toAmp(PitchPlanner.amplitudeOf(s2, 0.7f))
+            val o220 = PitchPlanner.pulseLengthMs044(p220); val o880 = PitchPlanner.pulseLengthMs044(p880)
+            val n220 = PitchPlanner.pulseLengthMs(p220, s2); val n880 = PitchPlanner.pulseLengthMs(p880, s2)
+            line("| %.0f dBFS | %d | %d / %dms | %d / %dms | %d / %dms | %d / %dms |".format(db, oldA, oldA, o220, oldA, o880, newA, n220, newA, n880))
+            listOf(oldA * o880.toDouble(), newA * n880.toDouble(), oldA.toDouble())
+        }
+        val oldRatio = rows.first()[0] / rows.last()[0]; val newRatio = rows.first()[1] / rows.last()[1]
+        line("- -10dBFS 대 -30dBFS, 880Hz 펄스 하나의 진폭×길이: 0.4.4 %.1f배 → 0.4.5 %.1f배".format(oldRatio, newRatio))
+        line("- 자동(소리 크기 그대로)은 바꾸지 않았다: 같은 범위에서 진폭 %.0f → %.0f(%.1f배, 이어지는 진동)".format(rows.first()[2], rows.last()[2], rows.first()[2] / rows.last()[2]))
+        assertTrue(newRatio > oldRatio * 2)
+        flush("pitch-diagnosis.md")
     }
 
     @Test
@@ -142,7 +189,7 @@ class PitchModeTest {
         val last = ps.filter { it.atMs < 2000 }.maxOf { it.atMs }
         assertTrue(last <= 1000)
         val endOfSound = steps.filter { it.index * 10 in 1000 until 1100 }
-        val lastOn = last + PitchPlanner.pulseLengthMs(PitchPlanner.periodFor(PitchPlanner.position(110f)))
+        val lastOn = last + ps.filter { it.atMs < 2000 }.maxBy { it.atMs }.onMs
         if (lastOn > 1010) assertTrue("울리던 펄스 멈춤", endOfSound.any { it.command is VibrationCommand.Stop })
         // 다시 소리가 나면 첫 펄스는 30ms 안에(분석 창이 차는 시간 포함)
         val restart = ps.first { it.atMs >= 2000 }.atMs

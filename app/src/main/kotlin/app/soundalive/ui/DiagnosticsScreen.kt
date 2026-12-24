@@ -161,6 +161,22 @@ fun DiagnosticsScreen(report: VibratorReport, wide: Boolean) {
                     if (r.rateHz in 1f..250f) Note("가속도계 표본이 %.0f Hz로 느려 모터 떨림(150~250Hz)이 일부만 잡힙니다. 단계끼리 비교하는 데는 쓸 수 있습니다.".format(r.rateHz))
                 }
             }
+            Section("음높이로 구분: 강약 비교(0.4.5)") {
+                Note("소리 없이 진동만 냅니다. 음높이로 구분 방식이 작은 소리(-36dBFS)·중간(-21)·큰 소리(-6)에 내는 펄스를 1.5초씩 차례로(약 → 중 → 강) 냅니다. 세기 상한과 반응 범위는 지금 설정을 씁니다.")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { playSeq(TestVibrations.pitchStrength(220f, v044 = false)) }) { Text("0.4.5 낮은음(220Hz)") }
+                    Button(onClick = { playSeq(TestVibrations.pitchStrength(880f, v044 = false)) }) { Text("0.4.5 높은음(880Hz)") }
+                    OutlinedButton(onClick = { playSeq(TestVibrations.pitchStrength(220f, v044 = true)) }) { Text("0.4.4 낮은음") }
+                    OutlinedButton(onClick = { playSeq(TestVibrations.pitchStrength(880f, v044 = true)) }) { Text("0.4.4 높은음") }
+                }
+                listOf(220f, 880f).forEach { hz ->
+                    val now = TestVibrations.PITCH_LEVELS_DB.map { TestVibrations.pitchPulse(hz, it, false) }
+                    val old = TestVibrations.PITCH_LEVELS_DB.map { TestVibrations.pitchPulse(hz, it, true) }
+                    Note("%.0fHz 약·중·강 — 0.4.5: %s / 0.4.4: %s".format(hz,
+                        now.joinToString(" · ") { "진폭 ${it.first} ${it.second}ms" }, old.joinToString(" · ") { "진폭 ${it.first} ${it.second}ms" }))
+                }
+                Note("0.4.5는 진폭과 펄스 길이를 함께 바꿉니다. 약·중·강이 0.4.4보다 또렷하면 개선된 것입니다. 진폭 제어가 없는 모터는 길이만 달라집니다.")
+            }
             Section("세기 표현 비교") {
                 Note("같은 약(30%)·중(60%)·강(100%)을 다섯 가지 방법으로 냅니다. 변환과 같은 계산·같은 출력 경로를 씁니다. 약·중·강이 가장 또렷하게 구분되는 줄을 변환 설정의 '세기 표현'에서 같은 이름으로 고르세요.")
                 app.soundalive.core.StrengthAxis.entries.forEach { axis ->
@@ -328,6 +344,14 @@ private fun meterItems(output: HapticOutput, report: VibratorReport): List<Vibra
             output.tryPlay { VibrationEffect.startComposition().addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, (lv * cap).coerceIn(0.01f, 1f)).compose() }
         }
     }
+    TestVibrations.PITCH_LEVELS_DB.forEachIndexed { i, db ->
+        val (a, on) = TestVibrations.pitchPulse(220f, db, v044 = false)
+        val period = app.soundalive.core.PitchPlanner.periodFor(app.soundalive.core.PitchPlanner.position(220f))
+        val w = app.soundalive.core.PitchPlanner.pulseTrain(period, on, a, 1000)
+        items += VibrationMeter.Item(GROUP_PITCH, "${listOf("약", "중", "강")[i]} 진폭 $a ${on}ms", 1000) {
+            output.tryPlay { VibrationEffect.createWaveform(w.timingsMs, w.amplitudes, -1) }
+        }
+    }
     listOf(15L, 40L, 120L).forEach { ms ->
         items += VibrationMeter.Item(GROUP_LEN, "${ms}ms", 250) { output.tryPlay { VibrationMeter.oneShot(amp(1f), ms) } }
     }
@@ -338,10 +362,12 @@ private const val GROUP_AMP = "진폭(미디어 용도)"
 private const val GROUP_TOUCH = "진폭(터치 용도)"
 private const val GROUP_THUD = "THUD 세기"
 private const val GROUP_LEN = "길이(같은 진폭)"
+private const val GROUP_PITCH = "음높이로 구분 펄스 강약(220Hz 간격, 0.4.5)"
 
 private fun meterVerdicts(r: VibrationMeter.Result): List<String> = buildList {
     r.verdict(GROUP_AMP, 3.3f, from = 1)?.let { add("진폭(미디어): ${it.text}") }
     r.verdict(GROUP_TOUCH, 3.3f)?.let { add("진폭(터치): ${it.text}") }
     r.verdict(GROUP_THUD, 3.3f)?.let { add("THUD 세기: ${it.text}") }
+    r.verdict(GROUP_PITCH, 3.3f)?.let { add("음높이로 구분 강약: ${it.text}") }
     r.verdict(GROUP_LEN, 2.8f)?.let { add("길이: ${it.text.replace("진폭을", "길이를").replace("진폭에", "길이에").replace("진폭으로", "길이로")}") }
 }

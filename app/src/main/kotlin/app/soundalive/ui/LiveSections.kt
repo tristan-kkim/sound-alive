@@ -91,7 +91,7 @@ fun QuickModeSection(report: VibratorReport, st: CaptureUiState) {
         OutlinedButton(onClick = { AppSettings.applyPitchPreset() }, modifier = Modifier.fillMaxWidth()) {
             Text(if (pitchOn) "음높이로 구분 사용 중" else "음높이로 구분하기(시험)")
         }
-        Note("음높이가 진동이 되풀이되는 간격이 됩니다. 낮은음은 느리고 굵게(50Hz 이하 초당 4번), 높은음은 빠르고 촘촘하게(1200Hz 이상 초당 25번), 한 옥타브마다 간격이 약 2/3로 줄어듭니다. 세기는 소리 크기 그대로와 같이 소리 크기를 따르고, 소리가 멎으면 바로 멈춥니다. 음높이가 없는 잡음은 저음 위주일수록 느리게, 고음 위주일수록 빠르게 냅니다.")
+        Note("음높이가 진동이 되풀이되는 간격이 됩니다. 낮은음은 느리고 굵게(50Hz 이하 초당 4번), 높은음은 빠르고 촘촘하게(1200Hz 이상 초당 25번), 한 옥타브마다 간격이 약 2/3로 줄어듭니다. 세기는 소리 크기를 따릅니다. 큰 소리는 펄스가 세고 길게, 작은 소리는 약하고 짧게 납니다(0.4.5). 소리가 멎으면 바로 멈춥니다. 강약은 진단 화면 '음높이로 구분: 강약 비교'에서 진동만으로 확인할 수 있습니다. 음높이가 없는 잡음은 저음 위주일수록 느리게, 고음 위주일수록 빠르게 냅니다.")
         if (pitchOn) {
             KeyValue("지금 음높이", if (st.pitchHz > 0f) "%.0f Hz(뚜렷함 %.0f%%)".format(st.pitchHz, st.tonality * 100) else if (st.pitchPeriodMs > 0f) "잡음(음높이 없음)" else "-")
             KeyValue("펄스 간격", if (st.pitchPeriodMs > 0f) "%.0f ms(초당 %.1f번)".format(st.pitchPeriodMs, 1000f / st.pitchPeriodMs) else "-")

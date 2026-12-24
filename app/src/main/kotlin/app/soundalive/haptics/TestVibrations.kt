@@ -149,6 +149,37 @@ object TestVibrations {
         return out
     }
 
+    // ---- 음높이로 구분 강약(0.4.5) ----
+    // 소리를 새로 내지 않고, 변환과 같은 계산(PitchPlanner)으로 약·중·강 펄스만 모터에 넣는다.
+
+    /** 약·중·강 = 소리 크기 -36/-21/-6dBFS(반응 범위 42dB 기준 0.29/0.64/1.0) */
+    val PITCH_LEVELS_DB = listOf(-36f, -21f, -6f)
+
+    /** 한 단계: (진폭 0..255, 펄스 길이 ms). [v044]면 0.4.4 계산(진폭만 비례, 길이 고정) */
+    fun pitchPulse(hz: Float, db: Float, v044: Boolean): Pair<Int, Int> {
+        val st = AppSettings.current.hapticSettings()
+        val cap = cap()
+        val period = app.soundalive.core.PitchPlanner.periodFor(app.soundalive.core.PitchPlanner.position(hz))
+        val loud = app.soundalive.core.PitchPlanner.loudnessTarget(db, st)
+        return if (v044) app.soundalive.core.DirectPlanner.toAmp(loud * cap) to app.soundalive.core.PitchPlanner.pulseLengthMs044(period)
+        else {
+            val s = app.soundalive.core.PitchPlanner.strengthOf(loud)
+            app.soundalive.core.DirectPlanner.toAmp(app.soundalive.core.PitchPlanner.amplitudeOf(s, cap)) to app.soundalive.core.PitchPlanner.pulseLengthMs(period, s)
+        }
+    }
+
+    /** 약·중·강을 1.5초씩, 사이 0.8초 쉼. [hz]의 펄스 간격으로 */
+    fun pitchStrength(hz: Float, v044: Boolean): List<Pair<Long, app.soundalive.core.VibrationCommand>> {
+        val period = app.soundalive.core.PitchPlanner.periodFor(app.soundalive.core.PitchPlanner.position(hz))
+        var t = 0L
+        return PITCH_LEVELS_DB.map { db ->
+            val (amp, on) = pitchPulse(hz, db, v044)
+            val item = t to app.soundalive.core.PitchPlanner.pulseTrain(period, on, amp, 1500)
+            t += 2300
+            item
+        }
+    }
+
     fun supportsFrequencyTests(r: VibratorReport) =
         Build.VERSION.SDK_INT >= 36 && r.envelopeSupported && r.frequency != null
 }
