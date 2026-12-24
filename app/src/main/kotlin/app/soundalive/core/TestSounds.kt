@@ -14,11 +14,14 @@ enum class TestSound(val label: String, val description: String) {
     PUNCH("타격", "짧은 딱 소리와 80Hz 저음 울림"),
     GUNSHOT("총성", "아주 짧고 날카로운 잡음 터짐 세 번"),
     ENGINE("엔진", "40Hz 근처에서 웅웅 떨리는 연속음"),
+    ENGINE_REV("엔진 가속", "공회전 → 가속(점화 30→180Hz) → 감속. 폭발마다 세기가 조금씩 다른 배기 떨림"),
     FOOTSTEPS("발소리", "부드러운 저음 쿵이 일정한 간격으로 여섯 번"),
     MIX("섞어서", "엔진 위로 타격·총성·폭발이 차례로"),
     PITCH_STEPS("음높이 계단", "60Hz → 150 → 400 → 1000 → 3000Hz 짧은 음, 낮은 것부터 높은 것까지"),
     LEFT_RIGHT("좌우", "왼쪽 발소리 셋, 오른쪽 발소리 셋, 왼쪽 총성, 오른쪽 총성(스테레오)"),
     MUSIC_AND_EFFECTS("음악+효과음", "계속 깔리는 화음·베이스 위로 2초, 3.5초에 타격과 폭발"),
+    PITCH_SAME_LEVEL("같은 크기 다른 음높이", "같은 크기(-16dBFS)의 80 → 160 → 320 → 640 → 1000Hz 음을 0.8초씩. 음높이로 구분 방식에서 간격만 달라져야 함"),
+    LEVEL_SAME_PITCH("같은 음높이 다른 크기", "220Hz 음을 -6 → -16 → -26dBFS로 0.8초씩. 음높이로 구분 방식에서 세기만 달라져야 함"),
     ;
 
     /** 모노 표본. 스테레오로 만든 소리는 좌우를 섞는다. */
@@ -46,11 +49,35 @@ class TestSoundSynth(private val sr: Int) {
         TestSound.PUNCH -> repeat(punch(), times = 4, gapSec = 0.45)
         TestSound.GUNSHOT -> repeat(gunshot(), times = 3, gapSec = 0.35)
         TestSound.ENGINE -> engine(2.5)
+        TestSound.ENGINE_REV -> engineRev()
         TestSound.FOOTSTEPS -> repeat(footstep(), times = 6, gapSec = 0.42)
         TestSound.MIX -> mix()
         TestSound.PITCH_STEPS -> pitchSteps()
         TestSound.LEFT_RIGHT -> render(TestSound.FOOTSTEPS) // 모노로 부를 때(쓰이지 않음)
         TestSound.MUSIC_AND_EFFECTS -> musicAndEffects()
+        TestSound.PITCH_SAME_LEVEL -> toneSequence(listOf(80.0, 160.0, 320.0, 640.0, 1000.0).map { it to -16.0 })
+        TestSound.LEVEL_SAME_PITCH -> toneSequence(listOf(-6.0, -16.0, -26.0).map { 220.0 to it })
+    }
+
+    /**
+     * 악기 같은 음(기본음 + 2·3배음, 10ms 올림·내림)을 0.8초씩, 사이 0.3초 쉼. 크기는 RMS dBFS 그대로(정규화하지 않음).
+     */
+    fun toneSequence(notes: List<Pair<Double, Double>>, noteSec: Double = 0.8, gapSec: Double = 0.3): FloatArray {
+        val one = (noteSec * sr).toInt()
+        val step = ((noteSec + gapSec) * sr).toInt()
+        val out = FloatArray(step * notes.size + sr / 5)
+        // 1 : 0.5 : 0.25 배음의 RMS = sqrt((1 + 0.25 + 0.0625) / 2)
+        val rawRms = kotlin.math.sqrt((1 + 0.25 + 0.0625) / 2)
+        notes.forEachIndexed { k, (hz, db) ->
+            val g = Math.pow(10.0, db / 20) / rawRms
+            for (i in 0 until one) {
+                val t = i.toDouble() / sr
+                val env = minOf(1.0, t / 0.01, (noteSec - t) / 0.01)
+                val v = sin(2 * PI * hz * t) + 0.5 * sin(2 * PI * 2 * hz * t) + 0.25 * sin(2 * PI * 3 * hz * t)
+                out[k * step + i] = (v * g * env).toFloat()
+            }
+        }
+        return out
     }
 
     /** 높이만 다른 짧은 음(빠른 시작, 0.3초 감쇠) 다섯 개. */
@@ -182,6 +209,40 @@ class TestSoundSynth(private val sr: Int) {
         val lp = Biquad.lowPass(sr, 300.0)
         for (i in out.indices) out[i] = lp.process(out[i])
         return normalize(out, 0.6f)
+    }
+
+    /**
+     * 점화 주파수 [firingHz]를 따라가는 배기음 비슷한 소리. 점화마다 짧은 감쇠 펄스를 내고, 펄스 세기는 난수로 0.55~1.0
+     * (실린더마다 다른 폭발 = 배기 떨림). 회전이 오를수록 커진다(최대 +8dB). 1.5kHz 저역 통과.
+     */
+    fun engineRev(): FloatArray {
+        val sec = 5.0
+        val out = buf(sec)
+        val rnd = Random(7)
+        fun firingHz(t: Double): Double = when {
+            t < 1.0 -> 30.0
+            t < 3.0 -> 30.0 + 150.0 * ((t - 1.0) / 2.0)
+            t < 3.5 -> 180.0
+            t < 4.5 -> 180.0 - 150.0 * ((t - 3.5) / 1.0)
+            else -> 30.0
+        }
+        var phase = 0.0
+        var pulseAmp = 1.0
+        var sincePulse = 1.0
+        val lp = Biquad.lowPass(sr, 1500.0)
+        for (i in out.indices) {
+            val t = i.toDouble() / sr
+            val f = firingHz(t)
+            phase += f / sr
+            if (phase >= 1.0) { phase -= 1.0; sincePulse = 0.0; pulseAmp = 0.55 + 0.45 * rnd.nextDouble() }
+            // 점화 펄스: 낮은 울림(점화 주파수의 1.5배)이 점화 간격의 약 1/3 안에 꺼진다
+            val body = sin(2 * PI * 1.5 * f * sincePulse) * exp(-sincePulse * f * 3)
+            sincePulse += 1.0 / sr
+            val rpmGain = Math.pow(10.0, 8.0 * (f - 30.0) / 150.0 / 20.0)
+            val fade = minOf(1.0, t / 0.2, (sec - t) / 0.2)
+            out[i] = lp.process((pulseAmp * body * rpmGain * fade + 0.03 * (rnd.nextDouble() * 2 - 1) * fade).toFloat())
+        }
+        return normalize(out, 0.7f)
     }
 
     /** 부드러운 저음 쿵(60Hz, 빠른 감쇠) + 약간의 잡음. */

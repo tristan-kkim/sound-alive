@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 /** 진동 방식 선택. AUTO는 기기가 지원하는 것 중 가장 풍부한 방식을 고른다. */
 enum class ModeChoice(val label: String) {
     AUTO("자동"),
+    DIRECT("소리 크기 그대로"),
+    PITCH("음높이로 구분"),
     BANDS("대역 분담"),
     DEVICE_ENGINE("기기 햅틱 엔진"),
     AMPLITUDE("세기 제어"),
@@ -47,6 +49,20 @@ data class UserSettings(
     val overlay: Boolean = false,
     /** 기기 햅틱 엔진 방식에서 다시 내보내는 소리 크기(0..0.5). 작을수록 이중으로 들리는 소리가 작다. */
     val engineVolume: Float = 0.1f,
+    /** 엔진·지속 저음 감도(0..2). 대역 분담 방식에서 엔진·배기음의 크기 변화와 떨림을 옮기는 정도 */
+    val rumble: Float = 1f,
+    /** 세기 곡선: true면 체감 곡선(바닥값 + dB 고르게), false면 0.3.0의 dB 1:1 */
+    val perceptualCurve: Boolean = true,
+    /** 최저 세기(바닥값, 0..0.6) */
+    val floor: Float = 0.25f,
+    /** 세기 차이 강조(0.5..3) */
+    val contrast: Float = 1f,
+    /** 타격 뒤 쉬는 시간(ms) */
+    val hitGapMs: Int = 30,
+    /** 세기 표현(0.4.2): 진폭·길이·펄스 수·종류·혼합 */
+    val strengthAxis: app.soundalive.core.StrengthAxis = app.soundalive.core.StrengthAxis.AMPLITUDE,
+    /** 소리 크기 그대로: 반응 범위(dB). 상한(-6dBFS)에서 이만큼 아래 소리까지 진동한다 */
+    val directRangeDb: Float = 42f,
 ) {
     fun hapticSettings() = HapticSettings(
         intensity = if (enabled) intensity else 0f,
@@ -55,6 +71,14 @@ data class UserSettings(
         effectsOnly = effectsOnly,
         pitchTexture = pitchTexture,
         spatial = spatial,
+        rumble = rumble,
+        curve = app.soundalive.core.IntensityCurve(
+            if (perceptualCurve) app.soundalive.core.IntensityCurve.Kind.PERCEPTUAL else app.soundalive.core.IntensityCurve.Kind.LINEAR_DB,
+            floor, contrast,
+        ),
+        hitGapMs = hitGapMs,
+        strengthAxis = strengthAxis,
+        directRangeDb = directRangeDb,
     )
 }
 
@@ -88,6 +112,14 @@ object AppSettings {
             swapMotors = p.getBoolean("swapMotors", false),
             overlay = p.getBoolean("overlay", false),
             engineVolume = p.getFloat("engineVolume", 0.1f).coerceIn(0f, 0.5f),
+            rumble = p.getFloat("rumble", 1f).coerceIn(0f, 2f),
+            perceptualCurve = p.getBoolean("perceptualCurve", true),
+            floor = p.getFloat("floor", 0.25f).coerceIn(0f, 0.6f),
+            contrast = p.getFloat("contrast", 1f).coerceIn(0.5f, 3f),
+            hitGapMs = p.getInt("hitGapMs", 30).coerceIn(0, 200),
+            strengthAxis = runCatching { app.soundalive.core.StrengthAxis.valueOf(p.getString("strengthAxis", "AMPLITUDE")!!) }
+                .getOrDefault(app.soundalive.core.StrengthAxis.AMPLITUDE),
+            directRangeDb = p.getFloat("directRangeDb", 42f).coerceIn(12f, 72f),
         )
     }
 
@@ -110,10 +142,21 @@ object AppSettings {
             ?.putBoolean("swapMotors", s.swapMotors)
             ?.putBoolean("overlay", s.overlay)
             ?.putFloat("engineVolume", s.engineVolume)
+            ?.putFloat("rumble", s.rumble)
+            ?.putBoolean("perceptualCurve", s.perceptualCurve)
+            ?.putFloat("floor", s.floor)
+            ?.putFloat("contrast", s.contrast)
+            ?.putInt("hitGapMs", s.hitGapMs)
+            ?.putString("strengthAxis", s.strengthAxis.name)
+            ?.putFloat("directRangeDb", s.directRangeDb)
             ?.apply()
     }
 
+    // 자동(기본값)은 0.4.3부터 소리 크기 그대로. 사용자가 직접 고른 방식은 그대로 둔다.
     fun resolveMode(caps: app.soundalive.haptics.VibratorReport): HapticMode = when (current.mode) {
+        ModeChoice.DIRECT -> HapticMode.DIRECT
+        // 펄스 간격으로 음높이를 내므로 진폭 제어가 없는 모터에서도 그대로 쓴다
+        ModeChoice.PITCH -> HapticMode.PITCH
         ModeChoice.AMPLITUDE -> HapticMode.AMPLITUDE
         // 기기 햅틱 엔진을 쓸 수 없을 때 진동은 대역 분담으로 낸다
         ModeChoice.BANDS, ModeChoice.DEVICE_ENGINE -> if (caps.hasAmplitudeControl) HapticMode.BANDS else HapticMode.ON_OFF
@@ -124,15 +167,17 @@ object AppSettings {
             caps.envelopeSupported -> HapticMode.ENVELOPE
             else -> HapticMode.AMPLITUDE
         }
-        ModeChoice.AUTO -> when {
-            caps.envelopeSupported -> HapticMode.ENVELOPE
-            caps.hasAmplitudeControl -> HapticMode.BANDS
-            else -> HapticMode.ON_OFF
-        }
+        ModeChoice.AUTO -> HapticMode.DIRECT
     }
 
+    /** 소리 크기 그대로: 실제 소리 크기 → 진동 세기. 세기 상한·감도는 그대로 둔다 */
+    fun applyDirectPreset() = update { it.copy(mode = ModeChoice.DIRECT, enabled = true) }
+
+    /** 음높이로 구분(0.4.4): 낮은음은 느린 펄스, 높은음은 빠른 펄스. 세기는 소리 크기. 세기 상한·감도·반응 범위는 그대로 */
+    fun applyPitchPreset() = update { it.copy(mode = ModeChoice.PITCH, enabled = true) }
+
     /** 게임용: 효과음 위주, 대역 분담 */
-    fun applyGamePreset() = update { it.copy(mode = ModeChoice.BANDS, effectsOnly = true, effectsThresholdDb = 5f, enabled = true) }
+    fun applyGamePreset() = update { it.copy(mode = ModeChoice.BANDS, effectsOnly = true, effectsThresholdDb = 5f, rumble = it.rumble.coerceAtLeast(1f), enabled = true) }
 
     /** 음악용: 계속 깔리는 소리에도 반응, 대역 분담 */
     fun applyMusicPreset() = update { it.copy(mode = ModeChoice.BANDS, effectsOnly = false, enabled = true) }

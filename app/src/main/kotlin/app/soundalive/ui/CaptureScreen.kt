@@ -25,7 +25,8 @@ fun CaptureScreen(wide: Boolean, onStart: () -> Unit, onStop: () -> Unit) {
         left = {
             Section("다른 앱 소리를 진동으로") {
                 Note("시작하면 Android가 화면 공유(녹화) 동의를 묻습니다. 이 앱은 화면은 받지 않고 소리만 받습니다.")
-                Note("동의 후 게임으로 넘어가면 됩니다. 알림의 '멈춤'이나 상태 표시줄의 공유 중지로도 끌 수 있고, 화면을 잠그면 시스템이 캡처를 끝냅니다.")
+                Note("동의 후 게임으로 넘어가면 됩니다. 알림의 '멈춤'이나 상태 표시줄의 공유 중지로도 끌 수 있습니다.")
+                Note("이 앱은 화면을 켜 두지 않습니다. 화면이 꺼져도 캡처와 진동은 포그라운드 서비스로 이어집니다. 다만 Android는 화면이 '잠기면' 캡처를 끝냅니다(앱이 막을 수 없음). 화면을 끄고 쓰려면 기기 설정의 '화면 꺼진 뒤 자동 잠금' 시간을 늘려 두세요.")
                 if (st.running) {
                     Button(onClick = onStop, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("캡처 멈춤") }
                 } else {
@@ -33,6 +34,12 @@ fun CaptureScreen(wide: Boolean, onStart: () -> Unit, onStop: () -> Unit) {
                 }
                 st.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (!st.running) st.stoppedReason?.let { Note("멈춘 이유: $it") }
+            }
+            if (st.screenLog.isNotEmpty()) {
+                Section("화면 꺼짐 기록") {
+                    st.screenLog.forEach { Note(it) }
+                    Note("화면을 껐다 켜면 '꺼진 동안 소리 구간 N개, 진동 명령 N개'가 남습니다. 0이 아니면 꺼진 동안에도 동작한 것입니다.")
+                }
             }
             QuickModeSection(report, st)
             EqSection(st)
